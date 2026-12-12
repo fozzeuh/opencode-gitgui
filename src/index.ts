@@ -15,6 +15,7 @@ import {
   readBranches,
   readBranchesContaining,
   readCommitFileDiff,
+  readCommitBody,
   readCommitFiles,
   readCommitPatch,
   fetchAll,
@@ -59,6 +60,8 @@ export default Plugin.define({
         ),
       commitPatch: async (input, call) =>
         readCommitPatch(input.directory, input.hash, call.signal),
+      commitBody: async (input, call) =>
+        readCommitBody(input.directory, input.hash, call.signal),
       status: async (input, call) => readStatus(input.directory, call.signal),
       remotes: async (input, call) => readRemotes(input.directory, call.signal),
       checkoutBranch: async (input, call) => {

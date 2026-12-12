@@ -13,8 +13,16 @@ diffs, and run common Git actions from **OpenCode Desktop**.
 - Visualize local and remote branches, merges, tags, and the current `HEAD`.
 - Search commit messages or hashes, filter by branch, and load more history.
 - Inspect commit details, changed files, per-file diffs, and full commit patches.
+- See when each commit was made — minutes or hours ago for recent commits,
+  yesterday or a few days ago, then a plain date for older commits.
+- Hover a commit for one second to preview its full message with Markdown
+  rendering, the branches containing the commit, plus copy actions for the
+  hash and the whole message.
+- Open the author's (or committer's) GitHub profile from the preview or
+  detail card when their commit email is a GitHub noreply address.
 - View syntax-highlighted diffs for common programming languages.
-- Check working-tree status and recover from cherry-pick or revert conflicts.
+- Check working-tree status, see staged, unstaged, conflicted, and untracked
+  files, and recover from cherry-pick or revert conflicts.
 - Refresh repository data or fetch all configured remotes.
 - Check out branches or commits; cherry-pick, revert, reset, push, and pull.
 

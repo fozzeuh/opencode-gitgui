@@ -9,6 +9,7 @@ import {
   cherryPick,
   controlOperation,
   parseGitStatus,
+  parseGitStatusFiles,
   pull,
   push,
   readRemotes,
@@ -61,6 +62,29 @@ describe("Git status parsing", () => {
     })
   })
 
+  it("lists entries with their index/worktree codes and rename sources", () => {
+    const output = [
+      "M  staged.txt",
+      " M unstaged.txt",
+      "AM added-and-modified.txt",
+      "?? new.txt",
+      "UU conflicted.txt",
+      "R  renamed.txt",
+      "old.txt",
+      "",
+    ].join("\0")
+
+    expect(parseGitStatusFiles(output)).toEqual([
+      { path: "staged.txt", previousPath: null, indexStatus: "M", worktreeStatus: "" },
+      { path: "unstaged.txt", previousPath: null, indexStatus: "", worktreeStatus: "M" },
+      { path: "added-and-modified.txt", previousPath: null, indexStatus: "A", worktreeStatus: "M" },
+      { path: "new.txt", previousPath: null, indexStatus: "?", worktreeStatus: "?" },
+      { path: "conflicted.txt", previousPath: null, indexStatus: "U", worktreeStatus: "U" },
+      { path: "renamed.txt", previousPath: "old.txt", indexStatus: "R", worktreeStatus: "" },
+    ])
+    expect(parseGitStatusFiles("")).toEqual([])
+  })
+
   it("returns zero counts for a clean working tree", () => {
     expect(parseGitStatus("")).toEqual({
       staged: 0,
@@ -108,7 +132,12 @@ describe("Git action integration", () => {
       expect(dirty.unstaged).toBe(1)
 
       writeFileSync(join(directory, "untracked.txt"), "new\n")
-      expect((await readStatus(directory)).untracked).toBe(1)
+      const withUntracked = await readStatus(directory)
+      expect(withUntracked.untracked).toBe(1)
+      expect(withUntracked.files).toEqual([
+        { path: "feature.txt", previousPath: null, indexStatus: "", worktreeStatus: "M" },
+        { path: "untracked.txt", previousPath: null, indexStatus: "?", worktreeStatus: "?" },
+      ])
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

@@ -1,10 +1,12 @@
 import type { MountedSession, UiMenuEntry } from "@opencode/plugin/gui"
 import { usePlugin } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { Portal } from "solid-js/web"
 import type {
   ControllableOperation,
   GitOperation,
   GitStatus,
+  GitStatusFile,
   ResetMode,
 } from "../git/actions"
 import type { GitBranch, GitCommit, GitFileChange, GitFileStatus, GitTag } from "../git/reader"
@@ -13,6 +15,8 @@ import { edgePath } from "../graph/render"
 import { GitGraphRpc } from "../rpc"
 import { combineBranchRefs, countLogicalBranches, type BranchLabel } from "../shared/branches"
 import { BranchPill } from "./branch-pill"
+import { formatCommitDateLabel } from "./commit-date"
+import { gitHubProfileUrl } from "./github-profile"
 import { TagPill } from "./tag-pill"
 import type { DiffLineKind, HighlightedLine, TokenKind } from "./highlight"
 import { highlightPatch } from "./highlight"
@@ -31,6 +35,7 @@ const PAGE_SIZE = 100
 const MIN_SEARCH_LENGTH = 2
 const SEARCH_DEBOUNCE_MS = 300
 const ROW_HEIGHT = 50
+const PREVIEW_DELAY_MS = 1_000
 const LANE_WIDTH = 14
 const FILE_STATUS_LABELS: Record<GitFileStatus, string> = {
   added: "A",
@@ -64,6 +69,49 @@ const RESET_DESCRIPTION_KEYS: Record<ResetMode, string> = {
 /** Whether the in-progress operation is one this panel can abort or continue. */
 function isControllable(operation: GitOperation): operation is ControllableOperation {
   return operation === "cherry-pick" || operation === "revert"
+}
+
+const STATUS_CODE_COLORS: Record<string, string> = {
+  A: "#42be65",
+  M: "#78a9ff",
+  D: "#da1e28",
+  R: "#be95ff",
+  C: "#33b1ff",
+  T: "#f1c21b",
+  U: "#da1e28",
+  "?": "#8d8d8d",
+  "!": "#da1e28",
+}
+
+/** Mirror of the server-side unmerged check for one status entry. */
+function isConflictedStatus(file: GitStatusFile): boolean {
+  return (
+    file.indexStatus === "U" ||
+    file.worktreeStatus === "U" ||
+    (file.indexStatus === "A" && file.worktreeStatus === "A") ||
+    (file.indexStatus === "D" && file.worktreeStatus === "D")
+  )
+}
+
+function statusBadge(code: string, label: string) {
+  return (
+    <span
+      title={label}
+      style={{
+        color: STATUS_CODE_COLORS[code] ?? "#8d8d8d",
+        "background-color": "rgba(127, 127, 127, 0.18)",
+        "border-radius": "3px",
+        padding: "0 4px",
+        "min-width": "14px",
+        "text-align": "center",
+        "font-size": "9px",
+        "font-weight": 700,
+        "line-height": "14px",
+      }}
+    >
+      {code}
+    </span>
+  )
 }
 const TOKEN_COLORS: Record<TokenKind, string | undefined> = {
   plain: undefined,
@@ -240,6 +288,30 @@ function DiffView(props: DiffViewProps) {
   )
 }
 
+/**
+ * An author or committer name, linked to their GitHub profile in the system
+ * browser when their commit email is a GitHub noreply address (the only
+ * case that maps to a username with certainty); plain text otherwise.
+ */
+function AuthorLink(props: { readonly name: string; readonly email: string }) {
+  const ctx = usePlugin()
+  const url = gitHubProfileUrl(props.email)
+  if (!url) return <>{props.name || props.email}</>
+  return (
+    <a
+      href={url}
+      title={url}
+      onClick={(event) => {
+        event.preventDefault()
+        ctx.system.openExternal(url)
+      }}
+      style={{ color: "inherit", "text-decoration": "underline", cursor: "pointer" }}
+    >
+      {props.name || props.email}
+    </a>
+  )
+}
+
 export function GitGraphPanel(props: { readonly session: MountedSession }) {
   const ctx = usePlugin()
   const [root, setRoot] = createSignal("")
@@ -284,18 +356,39 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
   const [patchError, setPatchError] = createSignal("")
   const [detailHeight, setDetailHeight] = createSignal(0)
   const [error, setError] = createSignal("")
+  // Re-rendered once a minute so relative commit ages do not go stale while
+  // the panel stays open.
+  const [now, setNow] = createSignal(Date.now())
+  const [preview, setPreview] = createSignal<GitCommit | null>(null)
+  const [previewTop, setPreviewTop] = createSignal(8)
+  const [previewLeft, setPreviewLeft] = createSignal(8)
+  const [previewWidth, setPreviewWidth] = createSignal(340)
+  const [previewBody, setPreviewBody] = createSignal("")
+  const [previewLoading, setPreviewLoading] = createSignal(false)
+  const [previewError, setPreviewError] = createSignal("")
+  const [previewBranches, setPreviewBranches] = createSignal<GitBranch[]>([])
+  const [previewBranchesLoading, setPreviewBranchesLoading] = createSignal(false)
+  const [previewBranchesError, setPreviewBranchesError] = createSignal("")
+  const [copied, setCopied] = createSignal<string | null>(null)
   let generation = 0
   let branchRequest = 0
   let filesRequest = 0
   let diffRequest = 0
   let patchRequest = 0
   let detailObserver: ResizeObserver | undefined
+  let panelEl: HTMLDivElement | undefined
+  let previewTimer: ReturnType<typeof setTimeout> | undefined
+  let previewHideTimer: ReturnType<typeof setTimeout> | undefined
+  let previewRequest = 0
+  let pointerOnPreview = false
+  const ageTimer = setInterval(() => setNow(Date.now()), 60_000)
 
   const graph = createMemo(() => layoutGraph(commits()))
   const laneCount = createMemo(() => Math.max(1, ...graph().map((row) => row.lane + 1)))
   const graphWidth = createMemo(() => 16 + laneCount() * LANE_WIDTH)
   const branchLabels = createMemo(() => combineBranchRefs(branches()))
   const containingBranchLabels = createMemo(() => combineBranchRefs(containingBranches()))
+  const previewBranchLabels = createMemo(() => combineBranchRefs(previewBranches()))
   const branchColors = createMemo(() => branchColorMap(branchLabels().map((branch) => branch.name)))
   const branchesByHash = createMemo(() => {
     const groups = new Map<string, BranchLabel[]>()
@@ -385,6 +478,11 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
   }
 
   onCleanup(() => detailObserver?.disconnect())
+  onCleanup(() => clearInterval(ageTimer))
+  onCleanup(() => {
+    clearTimeout(previewTimer)
+    clearTimeout(previewHideTimer)
+  })
 
   async function refresh(directory: string) {
     const request = ++generation
@@ -392,6 +490,7 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
     setLoadingMore(false)
     setError("")
     setSelected(null)
+    hidePreview()
     try {
       const client = ctx.client.rpc(GitGraphRpc)
       const query = appliedQuery()
@@ -882,7 +981,114 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
   const shortHash = (hash: string) => hash.slice(0, 7)
   const commitDate = (timestamp: number) => new Date(timestamp * 1000).toLocaleString()
 
+  function hidePreview() {
+    clearTimeout(previewTimer)
+    clearTimeout(previewHideTimer)
+    previewRequest += 1
+    pointerOnPreview = false
+    setPreview(null)
+    setPreviewBody("")
+    setPreviewError("")
+    setPreviewBranches([])
+    setPreviewBranchesError("")
+    setCopied(null)
+  }
+
+  function schedulePreview(commit: GitCommit, event: MouseEvent) {
+    clearTimeout(previewTimer)
+    clearTimeout(previewHideTimer)
+    pointerOnPreview = false
+    // A preview for a different commit goes away as soon as another row is
+    // hovered; it is replaced only after the hover delay below.
+    if (preview() && preview()?.hash !== commit.hash) hidePreview()
+    const top = (event.currentTarget as HTMLElement).getBoundingClientRect().top
+    previewTimer = setTimeout(() => {
+      void showPreview(commit, top)
+    }, PREVIEW_DELAY_MS)
+  }
+
+  async function showPreview(commit: GitCommit, top: number) {
+    const request = ++previewRequest
+    setCopied(null)
+    setPreviewError("")
+    setPreviewTop(Math.max(8, Math.min(top, window.innerHeight - 488)))
+    // Prefer the space beside the panel (over the main session area) so the
+    // preview does not cover the history rows it describes; fall back to the
+    // panel's right edge when the window is too narrow for that. The preview
+    // renders through a Portal on document.body, so these viewport
+    // coordinates are not offset or clipped by panel ancestors.
+    const panelLeft = panelEl?.getBoundingClientRect().left ?? window.innerWidth
+    const besideWidth = Math.min(440, panelLeft - 20)
+    if (besideWidth >= 300) {
+      setPreviewWidth(besideWidth)
+      setPreviewLeft(panelLeft - besideWidth - 12)
+    } else {
+      const width = Math.min(340, window.innerWidth - 24)
+      setPreviewWidth(width)
+      setPreviewLeft(window.innerWidth - width - 12)
+    }
+    setPreview(commit)
+    setPreviewBody("")
+    setPreviewLoading(true)
+    setPreviewBranches([])
+    setPreviewBranchesError("")
+    setPreviewBranchesLoading(true)
+    // Fetched in parallel with the body below, with the same request guard,
+    // so a preview that is hidden or replaced mid-flight cannot be updated
+    // by the stale response.
+    void ctx.client.rpc(GitGraphRpc)
+      .branchesContaining({ directory: props.session.directory, hash: commit.hash })
+      .then((result) => {
+        if (request === previewRequest) setPreviewBranches([...result.branches])
+      })
+      .catch((cause: unknown) => {
+        if (request === previewRequest) {
+          setPreviewBranchesError(cause instanceof Error ? cause.message : String(cause))
+        }
+      })
+      .finally(() => {
+        if (request === previewRequest) setPreviewBranchesLoading(false)
+      })
+    try {
+      const result = await ctx.client.rpc(GitGraphRpc).commitBody({
+        directory: props.session.directory,
+        hash: commit.hash,
+      })
+      if (request === previewRequest) setPreviewBody(result.body)
+    } catch (cause) {
+      if (request === previewRequest) {
+        setPreviewError(cause instanceof Error ? cause.message : String(cause))
+      }
+    } finally {
+      if (request === previewRequest) setPreviewLoading(false)
+    }
+  }
+
+  function leaveCommit() {
+    clearTimeout(previewTimer)
+    // Grace period so the pointer can travel from the row (across the panel
+    // edge) onto the popup beside the panel.
+    if (preview()) {
+      previewHideTimer = setTimeout(() => {
+        if (!pointerOnPreview) hidePreview()
+      }, 400)
+    }
+  }
+
+  async function copyText(kind: string, text: string) {
+    try {
+      await ctx.system.copy(text)
+      setCopied(kind)
+      setTimeout(() => {
+        if (copied() === kind) setCopied(null)
+      }, 2_000)
+    } catch {
+      setPreviewError(ctx.t("panel.copyFailed"))
+    }
+  }
+
   function activateCommit(commit: GitCommit) {
+    hidePreview()
     setSelected((current) => (current === commit.hash ? null : commit.hash))
   }
 
@@ -907,6 +1113,10 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
 
   return (
     <div
+      ref={(el) => {
+        panelEl = el
+      }}
+      onScroll={() => hidePreview()}
       style={{
         display: "flex",
         "flex-direction": "column",
@@ -1019,6 +1229,7 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
           </div>
           <Show when={status()}>
             {(current) => (
+              <div style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
               <div style={{ display: "flex", gap: "6px", "font-size": "11px", opacity: 0.8 }}>
                 <span style={{ color: current().conflicted > 0 ? "#da1e28" : undefined }}>
                   {current().clean
@@ -1059,6 +1270,65 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
                     </>
                   )}
                 </Show>
+              </div>
+              <Show when={current().files.length > 0}>
+                <div
+                  style={{
+                    display: "flex",
+                    "flex-direction": "column",
+                    gap: "3px",
+                    "max-height": "180px",
+                    overflow: "auto",
+                    padding: "6px",
+                    "border-radius": "4px",
+                    border: "1px solid rgba(127, 127, 127, 0.25)",
+                    "font-size": "11px",
+                  }}
+                >
+                  <For each={current().files}>
+                    {(file) => (
+                      <div
+                        title={file.previousPath ? `${file.previousPath} → ${file.path}` : file.path}
+                        style={{ display: "flex", "align-items": "center", gap: "6px", "min-width": 0 }}
+                      >
+                        <span style={{ display: "flex", gap: "2px", "flex-shrink": 0 }}>
+                          <Show
+                            when={isConflictedStatus(file)}
+                            fallback={
+                              file.indexStatus === "?" && file.worktreeStatus === "?" ? (
+                                statusBadge("?", ctx.t("panel.untracked"))
+                              ) : (
+                                <>
+                                  <Show when={file.indexStatus}>
+                                    {(code) => statusBadge(code(), `${ctx.t("panel.staged")}: ${code()}`)}
+                                  </Show>
+                                  <Show when={file.worktreeStatus}>
+                                    {(code) => statusBadge(code(), `${ctx.t("panel.unstaged")}: ${code()}`)}
+                                  </Show>
+                                </>
+                              )
+                            }
+                          >
+                            {statusBadge("!", ctx.t("panel.conflicted"))}
+                          </Show>
+                        </span>
+                        <span
+                          style={{
+                            "text-overflow": "ellipsis",
+                            "white-space": "nowrap",
+                            overflow: "hidden",
+                          }}
+                        >
+                          {file.previousPath ? `${file.previousPath} → ${file.path}` : file.path}
+                        </span>
+                      </div>
+                    )}
+                  </For>
+                  <Show when={current().files.length >= 500}>
+                    <span style={{ opacity: 0.65 }}>{ctx.t("panel.statusFilesTruncated")}</span>
+                  </Show>
+                </div>
+              </Show>
               </div>
             )}
           </Show>
@@ -1197,6 +1467,8 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
                         aria-pressed={active()}
                         onClick={() => activateCommit(commit)}
                         onKeyDown={(event) => onCommitKeyDown(event, commit)}
+                        onMouseEnter={(event) => schedulePreview(commit, event)}
+                        onMouseLeave={() => leaveCommit()}
                         style={{
                           display: "flex",
                           "flex-direction": "column",
@@ -1211,7 +1483,6 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
                         }}
                       >
                         <span
-                          title={commit.subject}
                           style={{ "font-size": "11px", "font-weight": 550, "text-overflow": "ellipsis", "white-space": "nowrap", overflow: "hidden" }}
                         >
                           {commit.subject || ctx.t("panel.noSubject")}
@@ -1250,6 +1521,9 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
                             </span>
                           </Show>
                           <span style={{ opacity: 0.62, "text-overflow": "ellipsis", overflow: "hidden" }}>{commit.author}</span>
+                          <span style={{ opacity: 0.62, "flex-shrink": 0 }}>
+                            {formatCommitDateLabel(commit.timestamp, now())}
+                          </span>
                           <For each={branchesByHash().get(commit.hash) ?? []}>
                             {(branch) => (
                               <BranchPill
@@ -1294,8 +1568,21 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
                         >
                           <strong style={{ "font-size": "14px", "line-height": 1.4 }}>{commit.subject}</strong>
                           <span style={{ "overflow-wrap": "anywhere" }}>
-                            {ctx.t("panel.commitBy")} {commit.author} · {commitDate(commit.timestamp)}
+                            {ctx.t("panel.commitBy")}{" "}
+                            <AuthorLink name={commit.author} email={commit.email} /> ·{" "}
+                            {commitDate(commit.timestamp)}
                           </span>
+                          <Show
+                            when={
+                              commit.committerName !== commit.author ||
+                              commit.committerEmail !== commit.email
+                            }
+                          >
+                            <span style={{ "overflow-wrap": "anywhere" }}>
+                              {ctx.t("panel.committer")}:{" "}
+                              <AuthorLink name={commit.committerName} email={commit.committerEmail} />
+                            </span>
+                          </Show>
                           <code style={{ "word-break": "break-all", opacity: 0.8 }}>{commit.hash}</code>
                           <Show when={commit.hash === headHash()}>
                             <span style={{ color: "#78a9ff" }}>{ctx.t("panel.headTitle")}</span>
@@ -1537,6 +1824,181 @@ export function GitGraphPanel(props: { readonly session: MountedSession }) {
             </ctx.ui.Button>
           </Show>
         </Show>
+      </Show>
+
+      <Show when={preview()}>
+        {(previewed) => (
+          <Portal>
+          <div
+            role="dialog"
+            aria-label={ctx.t("panel.commitPreview")}
+            onMouseEnter={() => {
+              pointerOnPreview = true
+              clearTimeout(previewHideTimer)
+            }}
+            onMouseLeave={() => {
+              pointerOnPreview = false
+              hidePreview()
+            }}
+            style={{
+              position: "fixed",
+              left: `${previewLeft()}px`,
+              top: `${previewTop()}px`,
+              "z-index": 50,
+              width: `${previewWidth()}px`,
+              "max-height": "min(70vh, 480px)",
+              display: "flex",
+              "flex-direction": "column",
+              gap: "8px",
+              padding: "12px",
+              "border-radius": "6px",
+              border: "1px solid rgba(127, 127, 127, 0.35)",
+              "background-color": "rgba(30, 30, 35, 0.97)",
+              "box-shadow": "0 8px 32px rgba(0, 0, 0, 0.45)",
+              "font-size": "11px",
+              "line-height": 1.5,
+            }}
+          >
+            <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
+              <span style={{ flex: 1, opacity: 0.65 }}>{ctx.t("panel.commitPreview")}</span>
+              <button
+                type="button"
+                onClick={() => hidePreview()}
+                style={{
+                  padding: 0,
+                  border: "none",
+                  background: "none",
+                  color: "inherit",
+                  cursor: "pointer",
+                  "font-size": "11px",
+                  opacity: 0.7,
+                }}
+              >
+                {ctx.t("panel.closeDiff")}
+              </button>
+            </div>
+            <strong style={{ "font-size": "13px", "line-height": 1.4, "overflow-wrap": "anywhere" }}>
+              {previewed().subject || ctx.t("panel.noSubject")}
+            </strong>
+            <span style={{ opacity: 0.75 }}>
+              <AuthorLink name={previewed().author} email={previewed().email} /> ·{" "}
+              {formatCommitDateLabel(previewed().timestamp, now())} ·{" "}
+              {commitDate(previewed().timestamp)}
+            </span>
+            <Show
+              when={
+                previewed().committerName !== previewed().author ||
+                previewed().committerEmail !== previewed().email
+              }
+            >
+              <span style={{ opacity: 0.75 }}>
+                {ctx.t("panel.committer")}:{" "}
+                <AuthorLink name={previewed().committerName} email={previewed().committerEmail} />
+              </span>
+            </Show>
+            <code style={{ "word-break": "break-all", opacity: 0.8 }}>{previewed().hash}</code>
+            <Show when={previewed().parents.length > 0}>
+              <span style={{ opacity: 0.75 }}>
+                {ctx.t("panel.parents")} {previewed().parents.map(shortHash).join(", ")}
+              </span>
+            </Show>
+            <Show
+              when={
+                (branchesByHash().get(previewed().hash) ?? []).length > 0 ||
+                (tagsByHash().get(previewed().hash) ?? []).length > 0
+              }
+            >
+              <div style={{ display: "flex", "align-items": "center", gap: "5px", "flex-wrap": "wrap" }}>
+                <For each={branchesByHash().get(previewed().hash) ?? []}>
+                  {(branch) => (
+                    <BranchPill
+                      name={branch.name}
+                      remotes={branch.remotes}
+                      color={colorForBranch(branch)}
+                      current={branch.current}
+                      compact
+                    />
+                  )}
+                </For>
+                <For each={tagsByHash().get(previewed().hash) ?? []}>
+                  {(tag) => <TagPill name={tag.name} hash={tag.hash} compact />}
+                </For>
+              </div>
+            </Show>
+            <span style={{ opacity: 0.65 }}>{ctx.t("panel.containingBranches")}</span>
+            <Show
+              when={!previewBranchesLoading()}
+              fallback={<span style={{ opacity: 0.65 }}>{ctx.t("panel.checkingBranches")}</span>}
+            >
+              <Show
+                when={!previewBranchesError()}
+                fallback={<span role="alert" style={{ color: "#da1e28" }}>{previewBranchesError()}</span>}
+              >
+                <Show
+                  when={previewBranchLabels().length > 0}
+                  fallback={<span style={{ opacity: 0.65 }}>{ctx.t("panel.noContainingBranches")}</span>}
+                >
+                  <div style={{ display: "flex", "align-items": "center", gap: "5px", "flex-wrap": "wrap" }}>
+                    <For each={previewBranchLabels()}>
+                      {(branch) => (
+                        <BranchPill
+                          name={branch.name}
+                          remotes={branch.remotes}
+                          color={colorForBranch(branch)}
+                          current={branch.current}
+                          compact
+                        />
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </Show>
+            </Show>
+            <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap" }}>
+              <ctx.ui.Button
+                size="small"
+                icon="copy"
+                onClick={() => void copyText("hash", previewed().hash)}
+              >
+                {copied() === "hash" ? ctx.t("panel.copied") : ctx.t("panel.copyHash")}
+              </ctx.ui.Button>
+              <ctx.ui.Button
+                size="small"
+                icon="copy"
+                onClick={() =>
+                  void copyText(
+                    "message",
+                    previewBody()
+                      ? `${previewed().subject}\n\n${previewBody()}`
+                      : previewed().subject,
+                  )
+                }
+              >
+                {copied() === "message" ? ctx.t("panel.copied") : ctx.t("panel.copyMessage")}
+              </ctx.ui.Button>
+            </div>
+            <Show when={previewError()}>
+              <span role="alert" style={{ color: "#da1e28" }}>
+                {previewError()}
+              </span>
+            </Show>
+            <span style={{ opacity: 0.65 }}>{ctx.t("panel.description")}</span>
+            <div style={{ overflow: "auto", "min-height": 0 }}>
+              <Show
+                when={!previewLoading()}
+                fallback={<span style={{ opacity: 0.65 }}>{ctx.t("panel.loadingBody")}</span>}
+              >
+                <Show
+                  when={previewBody()}
+                  fallback={<span style={{ opacity: 0.65 }}>{ctx.t("panel.noDescription")}</span>}
+                >
+                  <ctx.ui.Markdown text={previewBody()} />
+                </Show>
+              </Show>
+            </div>
+          </div>
+          </Portal>
+        )}
       </Show>
     </div>
   )

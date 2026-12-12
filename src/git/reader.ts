@@ -10,6 +10,7 @@ const MAX_HISTORY = 300
 const MAX_SEARCH_LENGTH = 500
 const MAX_FILES = 500
 const MAX_PATCH = 256 * 1024
+const MAX_BODY = 16 * 1024
 
 export type GitFileStatus =
   | "added"
@@ -39,6 +40,9 @@ export interface GitCommit {
   readonly hash: string
   readonly parents: readonly string[]
   readonly author: string
+  readonly email: string
+  readonly committerName: string
+  readonly committerEmail: string
   readonly timestamp: number
   readonly subject: string
   readonly decorations: string
@@ -69,7 +73,8 @@ export function parseGitLog(output: string): GitCommit[] {
     .map((record) => record.trim())
     .filter(Boolean)
     .map((record) => {
-      const [hash, parentField, author, timestamp, subject, decorations, ...rest] = record.split("\0")
+      const [hash, parentField, author, timestamp, subject, decorations, email, committerName, committerEmail, ...rest] =
+        record.split("\0")
       if (rest.length || !hash || !/^[0-9a-f]{40,64}$/i.test(hash)) {
         throw new Error("Git returned an invalid commit record.")
       }
@@ -81,6 +86,9 @@ export function parseGitLog(output: string): GitCommit[] {
         hash,
         parents: parentField ? parentField.split(" ").filter(Boolean) : [],
         author: author ?? "",
+        email: email ?? "",
+        committerName: committerName ?? "",
+        committerEmail: committerEmail ?? "",
         timestamp: parsedTimestamp,
         subject: subject ?? "(no subject)",
         decorations: decorations ?? "",
@@ -297,7 +305,7 @@ export async function readHistory(
     : 0
   const query = normalizeQuery(options.query)
   const branchRef = options.branch ? await resolveBranchRef(cwd, options.branch, signal) : null
-  const format = "%H%x00%P%x00%an%x00%at%x00%s%x00%D%x1e"
+  const format = "%H%x00%P%x00%an%x00%at%x00%s%x00%D%x00%ae%x00%cn%x00%ce%x1e"
 
   const hash = query ? await resolveCommit(cwd, query, signal) : null
   if (hash) {
@@ -451,6 +459,24 @@ export async function readCommitFileDiff(
     ? ["diff", "--no-color", "--unified=3", firstParent, commit, "--", ...paths]
     : ["show", "--format=", "--no-color", "--unified=3", commit, "--", ...paths]
   return toFileDiff(await runGit(args, cwd, signal))
+}
+
+/**
+ * Read a commit's message body (everything after the subject line), for the
+ * hover preview. Fetched on demand rather than with the history page so
+ * verbose squash-merge messages do not bloat every history refresh, and
+ * capped so one huge message cannot stall the panel.
+ */
+export async function readCommitBody(
+  directory: string,
+  hash: string,
+  signal?: AbortSignal,
+): Promise<{ body: string }> {
+  const commit = commitHash(hash)
+  const cwd = repositoryDirectory(directory)
+  const output = await runGit(["show", "-s", "--format=%b", commit], cwd, signal)
+  const body = output.trimEnd()
+  return { body: body.length > MAX_BODY ? `${body.slice(0, MAX_BODY)}\n\n…` : body }
 }
 
 /** Read the whole patch of a commit, compared against its first parent. */

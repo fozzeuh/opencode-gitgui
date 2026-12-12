@@ -585,6 +585,145 @@ byte-for-byte the same apart from the dependency range.
   lockfile, and plugin version reported through the `ping` RPC.
 - No user-facing behavior or API changed.
 
+## Relative commit ages in the history rows — 2026-12-11
+
+Goal: show when a commit was made directly in the history list, without
+expanding the commit first. Until now the exact author date was only visible
+in the detail card.
+
+- New `formatCommitDateLabel` in `src/gui/commit-date.ts`, a pure function of
+  the author timestamp the panel already receives, so no RPC or Git changes
+  were needed. Recent commits are relative: "just now", then minutes
+  (`5m ago`) and hours (`2h ago`) for the first 24 hours, then "Yesterday"
+  and "2 days ago" / "3 days ago" by calendar day, and a plain date such as
+  "Dec 7, 2026" for anything older. A commit a few minutes old across
+  midnight still reads as minutes ago, while small future timestamps from
+  clock skew read as "just now" and larger ones fall back to the plain date.
+- Each history row now shows the label after the author, before the branch
+  and tag pills, and keeps its space when the author name truncates. The
+  exact date and time remain on hover (and in the detail card, unchanged).
+- The panel refreshes the labels once a minute so they do not go stale while
+  it stays open.
+- New unit tests cover the minute/hour, yesterday, 2–3 days ago, plain-date,
+  midnight, future-skew, and invalid-timestamp cases.
+
+No API, security, or limit changes: the label is derived in the GUI from the
+timestamp already returned by `readHistory`.
+
+## Hover preview with the full commit message — 2026-12-11
+
+Goal: read a commit's full title and description without expanding it, since
+long subjects truncate in the narrow history rows and the body was not
+visible anywhere in the panel.
+
+- New `commitBody` RPC method backed by `readCommitBody`: it returns the
+  message body after the subject line via `git show -s --format=%b` with the
+  usual validated hash and separated arguments, so no new Git surface is
+  exposed (the abbreviated-hash rejection is covered by a test). The body is
+  fetched lazily on hover instead of travelling with every history page, so
+  verbose squash-merge messages do not bloat refreshes, and it is capped at
+  16 Ki characters with an ellipsis marker beyond that.
+- Hovering a history row for one second opens a preview beside the panel,
+  aligned with the row and clamped to the viewport. It shows
+  the full subject, author, relative and exact dates, the full hash, parents,
+  and branch/tag pills, followed by the body rendered with the host's
+  Markdown component (headings, lists, links, highlighted code) — so no
+  Markdown parser or HTML handling is added to the plugin.
+- The preview offers copy actions through the host clipboard API: copy the
+  full hash, or copy the whole message (subject plus body). Each button
+  confirms with a temporary "Copied" label, and failures surface as an error
+  in the preview. Moving the pointer onto the preview keeps it open; leaving
+  both the row and the preview, scrolling the panel, clicking a row, or
+  refreshing closes it.
+- Keyboard and click behaviour is unchanged: expanding a commit still shows
+  the detail card with files, diffs, and actions.
+
+## Hover preview timing and native tooltip — 2026-12-11
+
+- The preview delay is now one second instead of two, so the preview feels
+  responsive without appearing for commits the pointer merely passes over.
+- Removed the native `title` tooltips from the subject line and the relative
+  date label in each row: the browser's own tooltip appeared before the
+  preview and duplicated its content. The preview is now the only hover
+  surface for a row; the HEAD and merge badges keep their explanatory
+  titles.
+
+## GitHub profile links for author and committer — 2026-12-11
+
+Goal: reach an author's GitHub profile from the panel without leaving the
+graph to search for them.
+
+- History records now also carry the author email and the committer
+  name/email (`%ae`, `%cn`, `%ce` appended to the existing log format, and
+  the matching additive fields in the `Commit` RPC schema). No new Git
+  commands are run.
+- A name links to `https://github.com/<username>` in the system browser
+  only when the commit email is a GitHub noreply address
+  (`<id>+<username>@users.noreply.github.com` or the legacy
+  `<username>@users.noreply.github.com`), which embeds the username with
+  certainty. Personal addresses stay plain text: they reveal no GitHub
+  username, and guessing from the display name could link to a stranger.
+- The link is used for the author in the hover preview and the detail card,
+  and for the committer on an extra line shown only when the committer
+  differs from the author (typical for cherry-picked or rebased commits).
+  History rows stay plain text: they are click targets themselves, so a
+  nested link would fight the expand-on-click behaviour.
+- New unit tests cover the noreply forms, case handling, bare user IDs,
+  lookalike domains, and invalid usernames.
+
+## Preview placement beside the panel — 2026-12-11
+
+- The hover preview now appears in the main session area to the left of the
+  side panel instead of covering the history rows. Its position and width
+  (up to 440 px) are computed from the panel's measured left edge when the
+  preview opens; on narrow windows with no room beside the panel it falls
+  back to the previous placement inside the panel's right edge.
+- The pointer grace period before a preview closes grew from 250 ms to
+  400 ms, since the pointer now crosses the panel edge to reach it.
+
+## Preview rendering through a portal — 2026-12-11
+
+- The beside-the-panel placement measured with viewport coordinates did not
+  appear in the real Desktop app: the panel lives inside transformed,
+  clipping ancestors, so a `fixed` element there is positioned and clipped
+  relative to the panel rather than the window. The preview now renders
+  through Solid's `Portal` on `document.body` (one of the modules the app
+  provides to GUI plugins), where the measured viewport coordinates apply
+  as intended and the panel cannot clip it.
+
+## Containing branches in the hover preview — 2026-12-12
+
+- The hover preview now also lists the current branches containing the
+  commit, under the same heading the detail card uses. Until now the
+  preview only showed branch (and tag) pills for refs pointing exactly at
+  the commit, so most commits — non-tip history — showed no branch
+  information at all.
+- The lookup reuses the existing `branchesContaining` RPC that the detail
+  card already uses, fetched in parallel with the message body when the
+  preview opens and guarded by the preview's request counter. A failure in
+  this lookup is reported inside its own section and does not block the
+  rest of the preview.
+
+## Working-tree files in the panel — 2026-12-12
+
+Goal: show which files are uncommitted, not just how many — the panel
+previously reported only a count, forcing a trip to a terminal or another
+tool to see what was actually dirty.
+
+- `readStatus` now also returns the parsed `git status --porcelain=v1 -z`
+  entries: path, rename/copy source, and the single-letter index and
+  worktree codes. The existing count parser is reimplemented on top of the
+  entry parser so counts and list cannot disagree. The list is capped at
+  500 files (counts stay exact); no new Git commands are run.
+- Internal RPC change: the `Status` record gains a `files` array of
+  `StatusFile` entries (paths and codes only — still no file contents).
+- The panel lists the files under the working-tree summary in a bounded,
+  scrollable box: rename sources shown as `old → new`, a `!` badge for
+  conflicts, `?` for untracked, and one badge per staged/unstaged code
+  (hovering a badge says which side it belongs to). The list refreshes with
+  the rest of the status data after Git actions. Entries are display-only
+  for now; the existing per-commit diff views are unchanged.
+
 ## Current status against the original brief
 
 | Original feature | Status |
@@ -596,6 +735,10 @@ byte-for-byte the same apart from the dependency range.
 | Merge and parent-child relationships | Done |
 | Tags | Done: badges on commits, annotated tags peeled to their commit |
 | Commit selection details | Done: metadata, tags, containing branches, changed files and stats, per-file diffs, and a whole-commit patch view |
+| Commit age in history rows | Done: relative label (minutes/hours ago, yesterday, 2–3 days ago) with a plain date for older commits; exact date/time on hover and in the detail card |
+| Commit hover preview | Done: one-second hover opens a side preview with the full message (Markdown body fetched lazily via `commitBody`, capped at 16 Ki characters), metadata, containing branches, and copy-hash / copy-message actions |
+| GitHub profile links | Done: author/committer link to `github.com/<username>` when their commit email is a `users.noreply.github.com` address; plain text otherwise |
+| Working-tree file list | Done: panel lists staged, unstaged, conflicted, and untracked files (first 500) with per-side status badges under the working-tree summary |
 | File diffs with syntax highlighting | Done: unified diff viewer with line colors and per-line syntax highlighting for common languages |
 | Search by message or hash | Done: full history, server-side, combines with branch filter |
 | Filter by branch | Done: local and remote branches |

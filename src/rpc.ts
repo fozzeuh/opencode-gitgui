@@ -10,6 +10,9 @@ const Commit = Schema.Struct({
   hash: Schema.String,
   parents: Schema.Array(Schema.String),
   author: Schema.String,
+  email: Schema.String,
+  committerName: Schema.String,
+  committerEmail: Schema.String,
   timestamp: Schema.Number,
   subject: Schema.String,
   decorations: Schema.String,
@@ -50,6 +53,13 @@ const FileDiff = Schema.Struct({
   truncated: Schema.Boolean,
 })
 
+const StatusFile = Schema.Struct({
+  path: Schema.String,
+  previousPath: Schema.NullOr(Schema.String),
+  indexStatus: Schema.String,
+  worktreeStatus: Schema.String,
+})
+
 const Status = Schema.Struct({
   clean: Schema.Boolean,
   branch: Schema.NullOr(Schema.String),
@@ -61,6 +71,7 @@ const Status = Schema.Struct({
   inProgress: Schema.NullOr(
     Schema.Literals(["merge", "cherry-pick", "revert", "rebase"]),
   ),
+  files: Schema.Array(StatusFile),
 })
 
 const ActionInput = Schema.Struct({
@@ -155,6 +166,10 @@ export const GitGraphRpc = Rpc.define({
     commitPatch: {
       input: Schema.toStandardSchemaV1(ActionInput),
       output: Schema.toStandardSchemaV1(FileDiff),
+    },
+    commitBody: {
+      input: Schema.toStandardSchemaV1(ActionInput),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ body: Schema.String })),
     },
     status: {
       input: Schema.toStandardSchemaV1(RepositoryInput),
