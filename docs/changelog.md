@@ -794,6 +794,15 @@ Use the view selector to switch between Git Graph and Issues, then use
 the Open and Closed buttons to filter issues. The new `commitBody` and
 `issues` RPCs are read-only. Git write confirmations remain unchanged.
 
+## 0.3.0 — 2026-12-19
+
+The npm package, server and Desktop manifest now share version 0.3.0 for
+the native commit previews, working-tree file list and GitHub support from
+PR #12. The GUI contract stays at 1.21. The README documents the limits on
+copied descriptions and file lists, and explains when restoring the Issues
+view sends a repository name to GitHub. Issue search covers only the first
+API page (100 entries including pull requests).
+
 ## Current status against the original brief
 
 | Original feature | Status |

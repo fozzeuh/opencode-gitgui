@@ -3,7 +3,7 @@
 Browse a repository's Git history as an interactive graph, inspect commits and
 diffs, and run common Git actions from **OpenCode Desktop**.
 
-> **Compatibility:** Version 0.2.0 targets OpenCode Desktop 2.6.1 (GUI contract
+> **Compatibility:** Version 0.3.0 targets OpenCode Desktop 2.6.1 (GUI contract
 > 1.21). Desktop now requires a `plugin.toml` manifest. The older 0.1.x
 > SolidJS bundle is ignored by this version of Desktop.
 
@@ -14,8 +14,8 @@ diffs, and run common Git actions from **OpenCode Desktop**.
 - Visualize local and remote branches, merges, tags, and the current `HEAD`.
 - Search commit messages or hashes, filter by branch, and load more history.
 - Read relative commit ages ("2h ago", "Yesterday") in the history rows.
-- Inspect commit details with the full message rendered as Markdown, changed
-  files, per-file diffs, and full commit patches; copy a hash or message.
+- Hover over a commit to preview its message. Select it to read the Markdown
+  description, copy the hash or message, and inspect changed files and diffs.
 - View syntax-highlighted diffs for common programming languages.
 - Check working-tree status, including the list of changed and untracked
   files, and recover from cherry-pick or revert conflicts.
@@ -53,7 +53,7 @@ Add the npm package to your **global** `opencode.json` or `opencode.jsonc`
 
 If the file already has a `plugins` list, add the package name to that list and
 keep the other settings. Replace any previous Git Graph entry so that only one
-copy loads. If you pin versions, use `opencode-git-graph-gui@0.2.0` for
+copy loads. If you pin versions, use `opencode-git-graph-gui@0.3.0` for
 Desktop 2.6.1.
 
 Desktop may ask you to enable Git Graph and approve `server-write`,
@@ -62,9 +62,9 @@ also enable or reload it in **Settings → Extensions → Plugins**.
 
 Open a repository session and launch **Git Graph** from the side-panel `+` menu
 or the command palette (`Git Graph: Open panel`, `⌘⇧G` on macOS /
-`Ctrl+Shift+G` on Windows and Linux). Select a commit to view its full
+`Ctrl+Shift+G` on Windows and Linux). Select a commit to view its
 message, changed files and actions. Open a file or **Full patch**, then use
-**← Files** and **← History** to return. Switch to **Issues** with the toggle
+**← Files** and **← History** to return. Switch to **Issues** with the menu
 at the top of the panel to browse the repository's GitHub issues; the last
 view you picked is remembered across tabs and sessions.
 
@@ -91,10 +91,16 @@ bundled with the Desktop app:
 - Branch deletion, merge, rebase, stash, tag management, and remote
   configuration are not currently supported.
 - Fetch does not prune stale remote-tracking branches.
-- The issues view calls the public GitHub API without credentials: private
-  repositories are not accessible, and unauthenticated rate limits apply.
-  Profile links appear only for GitHub noreply commit emails, the only
-  addresses that identify a username with certainty.
+- The working-tree list shows up to 500 entries. Commit descriptions are
+  limited to 16,384 characters, including when copied. Wait for the message
+  to load before copying it.
+- Opening or restoring **Issues** sends the repository owner and name to
+  GitHub without credentials, preferring `upstream` over `origin`. Private
+  repositories are inaccessible and unauthenticated rate limits apply.
+  Search filters the first 100 results locally after removing pull requests,
+  so the list can be shorter than the repository-wide counts.
+- Profile links are inferred from GitHub noreply addresses in commit metadata.
+  They do not verify the author's identity.
 
 ## Development
 

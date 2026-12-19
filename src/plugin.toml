@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "git-graph"
 name = "Git Graph"
-version = "0.2.0"
+version = "0.3.0"
 contract = "1.21"
 entry = "dist/init.js"
 description = "Explore Git history, review patches and manage branches."

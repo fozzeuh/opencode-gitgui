@@ -25,7 +25,7 @@ import {
 import { readIssues } from "./git/github"
 import { GitGraphRpc } from "./rpc"
 
-const VERSION = "0.2.0"
+const VERSION = "0.3.0"
 
 export default Plugin.define({
   id: "git-graph",
