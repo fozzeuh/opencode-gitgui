@@ -26,7 +26,22 @@ export interface GitStatus {
   readonly conflicted: number
   /** A multi-step operation left in progress, for example after a conflict. */
   readonly inProgress: GitOperation | null
+  /** Working-tree files, capped (see MAX_STATUS_FILES); counts above stay exact. */
+  readonly files: readonly GitStatusFile[]
 }
+
+/** One `git status --porcelain=v1` entry, as two single-letter codes. */
+export interface GitStatusFile {
+  readonly path: string
+  /** Original path for rename/copy entries, otherwise null. */
+  readonly previousPath: string | null
+  /** Index (staged) code such as `M`/`A`/`R`, or "" when nothing is staged. */
+  readonly indexStatus: string
+  /** Worktree (unstaged) code, or "" when the worktree matches the index. */
+  readonly worktreeStatus: string
+}
+
+const MAX_STATUS_FILES = 500
 
 interface StatusCounts {
   readonly staged: number
@@ -35,17 +50,18 @@ interface StatusCounts {
   readonly conflicted: number
 }
 
+function isUnmerged(x: string, y: string): boolean {
+  return x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D")
+}
+
 /**
- * Count `git status --porcelain=v1 -z` entries. Each record starts with a
- * two-letter XY code; rename and copy records are followed by the original
- * path, which must be skipped.
+ * Parse `git status --porcelain=v1 -z` entries. Each record starts with a
+ * two-letter XY code (index, then worktree; a space becomes ""); rename and
+ * copy records are followed by the original path as the next NUL token.
  */
-export function parseGitStatus(output: string): StatusCounts {
+export function parseGitStatusFiles(output: string): GitStatusFile[] {
   const tokens = output.split("\0")
-  let staged = 0
-  let unstaged = 0
-  let untracked = 0
-  let conflicted = 0
+  const files: GitStatusFile[] = []
 
   for (let index = 0; index < tokens.length; index += 1) {
     const entry = tokens[index]
@@ -53,25 +69,45 @@ export function parseGitStatus(output: string): StatusCounts {
 
     const x = entry[0] ?? " "
     const y = entry[1] ?? " "
+    if (x === "!" && y === "!") continue
 
-    if (x === "?" && y === "?") {
+    const path = entry.slice(3)
+    // Rename/copy records carry the original path as the next NUL token.
+    let previousPath: string | null = null
+    if (x === "R" || x === "C" || y === "R" || y === "C") {
+      previousPath = tokens[index + 1] ?? null
+      index += 1
+    }
+
+    files.push({
+      path,
+      previousPath,
+      indexStatus: x === " " ? "" : x,
+      worktreeStatus: y === " " ? "" : y,
+    })
+  }
+
+  return files
+}
+
+/** Count `git status --porcelain=v1 -z` entries by staged/unstaged kind. */
+export function parseGitStatus(output: string): StatusCounts {
+  let staged = 0
+  let unstaged = 0
+  let untracked = 0
+  let conflicted = 0
+
+  for (const file of parseGitStatusFiles(output)) {
+    if (file.indexStatus === "?" && file.worktreeStatus === "?") {
       untracked += 1
       continue
     }
-    if (x === "!" && y === "!") continue
-
-    // Rename/copy records carry the original path as the next NUL token.
-    if (x === "R" || x === "C" || y === "R" || y === "C") index += 1
-
-    const unmerged =
-      x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D")
-    if (unmerged) {
+    if (isUnmerged(file.indexStatus, file.worktreeStatus)) {
       conflicted += 1
       continue
     }
-
-    if (x !== " " && x !== "?") staged += 1
-    if (y !== " ") unstaged += 1
+    if (file.indexStatus !== "") staged += 1
+    if (file.worktreeStatus !== "") unstaged += 1
   }
 
   return { staged, unstaged, untracked, conflicted }
@@ -133,6 +169,7 @@ export async function readStatus(
     head,
     ...counts,
     inProgress: operationInProgress(gitDirectory),
+    files: parseGitStatusFiles(output).slice(0, MAX_STATUS_FILES),
   }
 }
 

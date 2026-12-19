@@ -611,6 +611,181 @@ byte-for-byte the same apart from the dependency range.
   installations can upgrade. Verified that the packed installation includes
   the manifest, window entry, server and RPC contract.
 
+## PR #11 features on the native window API — 2026-12-19
+
+Goal: land the pull-request #11 feature set (relative commit ages, commit
+message preview, GitHub profile links, GitHub issues view, working-tree file
+list, remembered panel view) on the Desktop 2.6.1 native architecture, after
+the SolidJS bundle it was written against was removed in 0.2.0.
+
+### Relative commit ages
+
+- `formatCommitDateLabel` (`src/gui/commit-date.ts`) renders "just now",
+  `5m ago`, `2h ago`, "Yesterday", "2 days ago" / "3 days ago" for recent
+  commits and a plain date ("Dec 7, 2026") beyond that, DST-safe and tolerant
+  of small future timestamps from clock skew. History rows show the label
+  after the author; the exact date stays in the commit detail view.
+- The panel re-renders every 60 seconds while open so the labels do not go
+  stale; the repeating task is cancelled on dispose.
+
+### Commit message preview and copy actions
+
+- The old floating hover-preview portal has no equivalent in the native
+  contract, so the full message moved into the commit detail view: a new
+  `commitBody` RPC (`git show -s --format=%b`, validated hash, 16 KiB cap)
+  loads the body lazily when a commit is selected and renders it with the
+  host's native `ui.markdown` — headings, lists, links and code fences are
+  drawn by the host, with no Markdown parser added to the plugin.
+- "Copy hash" and "Copy message" buttons use the host clipboard service and
+  confirm with a toast; a failure surfaces as a panel error. The detail view
+  also marks the commit selected from the HEAD row.
+
+### GitHub profile links
+
+- History records now carry the author email and committer name/email
+  (`%ae`, `%cn`, `%ce` appended to the log format; additive `Commit` schema
+  fields). A name links to `https://github.com/<username>` only when the
+  email is a GitHub noreply address, which embeds the username with
+  certainty; personal addresses stay plain text. The committer line shows
+  only when the committer differs from the author.
+- Links are `ui.rich` `href` segments handled through one path: the host
+  link handler first, then the session's browser pane (`Browser` service),
+  and only then the system browser (`System.OpenExternal`).
+
+### GitHub issues view
+
+- New `issues` RPC backed by `src/git/github.ts`: resolves the GitHub remote
+  (preferring `upstream`, then `origin`, then any other GitHub remote in name
+  order), fetches up to 100 issues unauthenticated from the public API, and
+  fetches exact open/closed totals from the search API (a failed count
+  degrades to no count rather than failing the list). Pull requests and
+  malformed entries are skipped; remote URLs, labels and colours are
+  validated before use.
+- The panel gains a Git Graph / Issues switcher. The issues view has a
+  client-side search (title, author, label, number), an Open/Closed toggle
+  labelled with the exact counts, and a sort choice (date created, recently
+  updated, most commented). Rows show number, title, author, relative update
+  age, comment count and label pills in GitHub's label colours with WCAG
+  contrast text (`src/gui/label-color.ts`); clicking a row opens the issue
+  through the same link path as profile links.
+- The selected view (Git Graph or Issues) is stored with the host `Store`
+  service, so it survives closing the panel and switching tabs, sessions or
+  windows. Issues load only while the issues view is showing.
+
+### Working-tree file list
+
+- `status` now returns up to 500 `git status --porcelain=v1` entries
+  (path, rename origin, index and worktree codes) beside the existing exact
+  counts. The history header lists them with staged/unstaged code badges in
+  GitHub's status colours and a truncation note at the cap.
+
+### Limits and privacy
+
+- The issues view reads only public GitHub API data without credentials:
+  private repositories surface as a "not found" error, and GitHub rate
+  limits surface as an error message. No token handling was added.
+- `commitBody` is capped at 16 Ki characters and `status.files` at 500
+  entries; both caps are noted in the UI when reached.
+
+### Tests
+
+- Unit tests for the age label, noreply profile parsing, label contrast,
+  GitHub remote/issue parsing (including rate-limit and 404 errors), the
+  status-file parser, and the extended commit records.
+- The simulated-host Desktop tests now cover the commit body fetch, copy
+  actions, the working-tree list, the issues view including browser-pane and
+  system-browser link paths, and view persistence across panels.
+
+No Git write surface changed: the new RPC methods are read-only, and every
+existing action keeps its confirmation flow.
+
+## Psychoscript erasable-syntax fix — 2026-12-19
+
+- Desktop 2.6.4 runs GUI plugins from Psychoscript source and supports only
+  erasable TypeScript syntax. The `GitPanel` constructor used parameter
+  properties (`readonly server`, `readonly directory`, `readonly sessionId`),
+  which need runtime code generation, so the plugin failed to load with
+  "TypeScript constructor parameter properties require runtime code
+  generation". The window never registered the panel, which is why no
+  Git Graph entry appeared in the sidebar.
+- The three values are now plain `readonly` fields assigned in the constructor
+  body; behaviour and the public surface are unchanged.
+- `erasableSyntaxOnly` is enabled in `src/gui/tsconfig.json`, so
+  `npm run typecheck` now rejects this whole syntax class (parameter
+  properties, enums, runtime namespaces, import aliases) for GUI code before
+  it can reach the Desktop plugin loader.
+
+## Hover preview on native history rows — 2026-12-19
+
+Goal: bring back the pull-request #11 hover preview on the native panel, now
+that the Popover service gives the window a host-placed floating surface.
+
+- Hovering a history row opens the `commit-preview` popover (registered in the
+  window entry, 400 pt wide) beside the row after a 0.8 s delay: full
+  subject, author and relative age with the exact date as tooltip, full hash,
+  refs, and the commit body rendered by the host's native `ui.markdown`.
+- The body comes from the same read-only `commitBody` RPC as the detail view,
+  fetched on first hover and cached per commit hash (cap 64 entries; hashes
+  are immutable, so cached bodies stay correct).
+- Leaving the row closes it after a 0.4 s pointer grace, so moving between
+  rows does not flicker; a stale-index guard drops the preview when the list
+  has scrolled or refreshed under the pointer. It also closes on click (the
+  detail view takes over), on refresh, and on panel dispose, and never opens
+  while loading or while the detail, patch, or issues view is showing.
+- The host owns placement and dismissal (`Popover.Open` anchored to the row's
+  key); the plugin only manages hover intent. This replaces the old DOM
+  portal, which the native contract cannot express. Copy actions and the
+  whole-commit file list remain in the detail view.
+- Simulated-host tests cover the popover registration, open-on-hover with the
+  fetched body, close-on-leave, and suppression while the detail view is open.
+
+## Desktop 2.6.4 RPC envelope and preview placement — 2026-12-19
+
+- **RPC inputs are now wrapped in the `Rpc.Input` envelope.** Desktop 2.6.4
+  validates the plugin RPC POST body as `{ input: ... }`, and `Server.RpcAsync`
+  sends its third argument through as the body unchanged. The bare input the
+  GUI client sent failed every call with
+  `400 rpc.invalid_input: Expected object`, so the panel could not load
+  history, status, or issues at all. `gitClient` now builds the envelope; the
+  simulated-host RPC mock rejects unwrapped inputs so the shape is pinned by
+  every existing assertion.
+- **The hover preview opens where the old portal preview appeared**: beside
+  the side panel in the main area, level with the hovered row
+  (`side: "left"`, `align: "start"`, 8 pt gap), 440 pt wide. The host owns
+  placement and flips or clamps at window edges.
+- **Preview failures are no longer silent**: an error while fetching the
+  body or opening the popover surfaces in the panel's error banner instead of
+  doing nothing.
+
+## RPC envelope correction — 2026-12-19
+
+The envelope entry above was based on a wrong hypothesis and is reverted here.
+
+- `Server.RpcAsync` **builds the server's `Rpc.Input` envelope (`{ input: ... }`)
+  around its third argument itself**. Passing a pre-wrapped `{ input: ... }`
+  double-wraps the body: Desktop 2.6.4 validates the inner envelope and fails
+  every call with `400 rpc.invalid_input: Missing key at ["directory"]`.
+  `gitClient` is back to passing the bare input, and the comment records the
+  behavior so it is not "fixed" again.
+- The earlier `400`s that motivated the envelope change were a server
+  start-up/registration artifact — the failing calls hit a server instance
+  that had started seconds earlier and had not registered the plugin's RPC
+  methods yet. Their status code coincided with a bare-body reproduction,
+  which sent the diagnosis down the wrong path.
+- The simulated-host RPC mock now rejects pre-wrapped inputs, pinning the
+  bare-input wire shape in every assertion.
+- The preview placement (beside the panel, level with the row, 440 pt) and
+  the visible-error handling from the same commit are unchanged and remain.
+
+## Issues view search field layout fix — 2026-12-19
+
+- The issues view search field carried `grow: 1` while sitting directly in a
+  column, where growth applies to the vertical axis: the field stretched over
+  the whole panel and squeezed the toggles, states and issue list out of view.
+  It now spans the full width at its natural height (`w: "full"`, no grow).
+  The history view's search field is unaffected — it sits in a row, where
+  `grow` is horizontal, which is what it needs there.
+
 ## Current status against the original brief
 
 | Original feature | Status |
@@ -629,6 +804,12 @@ byte-for-byte the same apart from the dependency range.
 | Confirmation flows for destructive actions | Done: every write action confirms; dirty checkout and detached checkout use a destructive confirmation; reset hard adds a select step and a stronger warning |
 | Conflict recovery | Done: continue or abort a cherry-pick or revert left in progress; merge and rebase recovery are not offered |
 | Closable tab and launcher | Done: native side panel launcher, command palette, shortcut and recently-closed entry |
+| Relative commit ages | Done: relative labels in history rows with a 60-second refresh; exact date in the detail view |
+| Full commit message | Done: hover-preview popover on history rows and Markdown body in the commit detail view, with copy-hash and copy-message actions |
+| GitHub profile links | Done: noreply commit emails only, opened via link handler, browser pane, then system browser |
+| GitHub issues view | Done: counts, search, sort, coloured labels; public API without credentials |
+| Working-tree file list | Done: up to 500 status entries with staged/unstaged badges beside the counts |
+| Remembered panel view | Done: host Store service, shared across tabs, sessions and windows |
 
 ## Next steps
 
