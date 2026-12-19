@@ -14,6 +14,7 @@ import {
   readBranches,
   readBranchesContaining,
   readCommitFileDiff,
+  readCommitBody,
   readCommitFiles,
   readCommitPatch,
   readHistory,
@@ -26,7 +27,17 @@ const parentHash = "b".repeat(40)
 describe("Git log parsing", () => {
   it("parses commits, parents, metadata, and decorations", () => {
     const output =
-      [firstHash, parentHash, "Ada Lovelace", "1700000000", "Add graph", "HEAD -> main, origin/main"].join("\0") +
+      [
+        firstHash,
+        parentHash,
+        "Ada Lovelace",
+        "1700000000",
+        "Add graph",
+        "HEAD -> main, origin/main",
+        "123456+ada@users.noreply.github.com",
+        "Grace Hopper",
+        "grace@example.invalid",
+      ].join("\0") +
       "\x1e\n"
 
     expect(parseGitLog(output)).toEqual([
@@ -34,6 +45,9 @@ describe("Git log parsing", () => {
         hash: firstHash,
         parents: [parentHash],
         author: "Ada Lovelace",
+        email: "123456+ada@users.noreply.github.com",
+        committerName: "Grace Hopper",
+        committerEmail: "grace@example.invalid",
         timestamp: 1_700_000_000,
         subject: "Add graph",
         decorations: "HEAD -> main, origin/main",
@@ -659,6 +673,55 @@ describe("Git reader integration", () => {
       expect(second.commits).toHaveLength(total - 300)
       expect(second.commits[0]?.subject).toBe(`Commit ${total - 300}`)
       expect(clamped.commits).toHaveLength(300)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it("reads a commit message body without the subject line", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "git-graph-body-"))
+    const git = (args: string[]) =>
+      execFileSync("git", args, {
+        cwd: directory,
+        stdio: "ignore",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Git Graph Test",
+          GIT_AUTHOR_EMAIL: "git-graph@example.invalid",
+          GIT_COMMITTER_NAME: "Git Graph Test",
+          GIT_COMMITTER_EMAIL: "git-graph@example.invalid",
+        },
+      })
+
+    try {
+      git(["init", "-b", "main"])
+      writeFileSync(join(directory, "sample.txt"), "first\n")
+      git(["add", "sample.txt"])
+      git([
+        "commit",
+        "-m",
+        "Subject line",
+        "-m",
+        "Body paragraph with **bold** text.",
+        "-m",
+        "- first item\n- second item",
+      ])
+      const describedHash = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: directory,
+        encoding: "utf8",
+      }).trim()
+      writeFileSync(join(directory, "sample.txt"), "second\n")
+      git(["commit", "-am", "Subject only"])
+      const plainHash = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: directory,
+        encoding: "utf8",
+      }).trim()
+
+      expect((await readCommitBody(directory, describedHash)).body).toBe(
+        "Body paragraph with **bold** text.\n\n- first item\n- second item",
+      )
+      expect((await readCommitBody(directory, plainHash)).body).toBe("")
+      await expect(readCommitBody(directory, "HEAD~1")).rejects.toThrow("hash is invalid")
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

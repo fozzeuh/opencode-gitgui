@@ -10,6 +10,9 @@ const Commit = Schema.Struct({
   hash: Schema.String,
   parents: Schema.Array(Schema.String),
   author: Schema.String,
+  email: Schema.String,
+  committerName: Schema.String,
+  committerEmail: Schema.String,
   timestamp: Schema.Number,
   subject: Schema.String,
   decorations: Schema.String,
@@ -50,6 +53,26 @@ const FileDiff = Schema.Struct({
   truncated: Schema.Boolean,
 })
 
+const Issue = Schema.Struct({
+  number: Schema.Number,
+  title: Schema.String,
+  url: Schema.String,
+  author: Schema.String,
+  labels: Schema.Array(
+    Schema.Struct({ name: Schema.String, color: Schema.String }),
+  ),
+  createdAt: Schema.Number,
+  updatedAt: Schema.Number,
+  comments: Schema.Number,
+})
+
+const StatusFile = Schema.Struct({
+  path: Schema.String,
+  previousPath: Schema.NullOr(Schema.String),
+  indexStatus: Schema.String,
+  worktreeStatus: Schema.String,
+})
+
 const Status = Schema.Struct({
   clean: Schema.Boolean,
   branch: Schema.NullOr(Schema.String),
@@ -61,6 +84,7 @@ const Status = Schema.Struct({
   inProgress: Schema.NullOr(
     Schema.Literals(["merge", "cherry-pick", "revert", "rebase"]),
   ),
+  files: Schema.Array(StatusFile),
 })
 
 const ActionInput = Schema.Struct({
@@ -155,6 +179,31 @@ export const GitGraphRpc = Rpc.define({
     commitPatch: {
       input: Schema.toStandardSchemaV1(ActionInput),
       output: Schema.toStandardSchemaV1(FileDiff),
+    },
+    commitBody: {
+      input: Schema.toStandardSchemaV1(ActionInput),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ body: Schema.String })),
+    },
+    issues: {
+      input: Schema.toStandardSchemaV1(
+        Schema.Struct({
+          directory: Schema.String,
+          state: Schema.Literals(["open", "closed"]),
+          sort: Schema.Literals(["created", "updated", "comments"]),
+        }),
+      ),
+      output: Schema.toStandardSchemaV1(
+        Schema.Struct({
+          repo: Schema.NullOr(
+            Schema.Struct({ owner: Schema.String, repo: Schema.String }),
+          ),
+          issues: Schema.Array(Issue),
+          counts: Schema.Struct({
+            open: Schema.NullOr(Schema.Number),
+            closed: Schema.NullOr(Schema.Number),
+          }),
+        }),
+      ),
     },
     status: {
       input: Schema.toStandardSchemaV1(RepositoryInput),

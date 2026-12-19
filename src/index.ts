@@ -15,12 +15,14 @@ import {
   readBranches,
   readBranchesContaining,
   readCommitFileDiff,
+  readCommitBody,
   readCommitFiles,
   readCommitPatch,
   fetchAll,
   readHistory,
   readTags,
 } from "./git/reader"
+import { readIssues } from "./git/github"
 import { GitGraphRpc } from "./rpc"
 
 const VERSION = "0.2.0"
@@ -59,6 +61,10 @@ export default Plugin.define({
         ),
       commitPatch: async (input, call) =>
         readCommitPatch(input.directory, input.hash, call.signal),
+      commitBody: async (input, call) =>
+        readCommitBody(input.directory, input.hash, call.signal),
+      issues: async (input, call) =>
+        readIssues(input.directory, input.state, input.sort, call.signal),
       status: async (input, call) => readStatus(input.directory, call.signal),
       remotes: async (input, call) => readRemotes(input.directory, call.signal),
       checkoutBranch: async (input, call) => {

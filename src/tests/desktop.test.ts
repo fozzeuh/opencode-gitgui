@@ -18,42 +18,84 @@ beforeAll(async () => {
 
 const commit = {
   hash: "a".repeat(40), parents: [], subject: "First commit", author: "A", timestamp: 0,
+  email: "", committerName: "A", committerEmail: "",
 }
-const status = { branch: "main", head: commit.hash, clean: true, inProgress: null }
+const status = { branch: "main", head: commit.hash, clean: true, inProgress: null, files: [] }
 
-function desktop() {
+function desktop(store = new Map<string, unknown>()) {
   const responses: Record<string, unknown> = {
     history: { root: "/repo", commits: [commit] },
     branches: { branches: [] }, tags: { tags: [] }, status, remotes: { remotes: ["origin"] },
     branchesContaining: { branches: [] }, commitFiles: { files: [], truncated: false },
-    commitPatch: { patch: "@@ -1 +1 @@\n-old\n+new\n" }, push: { ok: true }, reset: { ok: true },
+    commitBody: { body: "" }, commitPatch: { patch: "@@ -1 +1 @@\n-old\n+new\n" },
+    push: { ok: true }, reset: { ok: true },
+    issues: { repo: { owner: "o", repo: "r" }, issues: [], counts: { open: 0, closed: 0 } },
   }
-  const rpc = vi.fn(async (_id: string, method: string) => {
+  const rpc = vi.fn(async (_id: string, method: string, input?: Record<string, unknown>) => {
     if (!(method in responses)) throw new Error(`Unexpected call to ${method}`)
+    // The host wraps this input in the server's Rpc.Input ({ input: ... })
+    // envelope; a pre-wrapped body would double-wrap and fail validation.
+    if (input && "input" in input) {
+      throw new Error(`RPC input for ${method} is pre-wrapped in { input }`)
+    }
     return { ok: true, json: { output: responses[method] } }
   })
   const confirm = vi.fn(async () => false)
   const open = vi.fn()
+  const copyText = vi.fn()
+  const openExternal = vi.fn()
+  const browserAvailable = vi.fn(() => false)
+  const browserOpen = vi.fn(async (): Promise<{ id: string } | null> => null)
+  const popoverOpen = vi.fn()
+  const popoverClose = vi.fn()
+  const addPopover = vi.fn()
   const services = {
     Server: { RpcAsync: rpc }, Servers: { Current: () => "local" }, Layout: { OpenPanel: open },
     Dialog: { ConfirmAsync: confirm, SelectAsync: async () => "hard" }, Toast: { Success: vi.fn() },
+    Store: {
+      Value: (name: string, defaultValue: unknown) => ({
+        Get: () => store.get(name) ?? defaultValue,
+        Set: (value: unknown) => { store.set(name, value) },
+        Version: () => 0,
+      }),
+    },
+    System: { CopyText: copyText, OpenExternal: openExternal },
+    Links: { Open: () => false },
+    Browser: { Available: browserAvailable, OpenAsync: browserOpen },
+    Popover: { Open: popoverOpen, Close: popoverClose },
   }
   const controls = new Map<string, () => Promise<void>>()
+  const hovers = new Map<string, (event: { entered?: boolean }) => void>()
+  const selectChanges = new Map<string, (event: { value: string }) => void>()
   const ui = new Proxy({}, {
     get: (_, key) => (props: {
-      text?: string; label?: string; onPress?: () => Promise<void>; renderRow?: (i: number) => void; count?: number
+      text?: string; label?: string; key?: string; onPress?: () => Promise<void>;
+      onHover?: (event: { entered?: boolean }) => void; onChange?: (event: { value: string }) => void;
+      renderRow?: (i: number) => void; count?: number; value?: string; options?: Array<{ value: string; label: string }>
     } = {}) => {
       if (props.onPress) controls.set(props.text ?? props.label!, props.onPress)
+      if (props.onHover && props.label) hovers.set(props.label, props.onHover)
+      if (props.onChange && props.key) selectChanges.set(props.key, props.onChange)
       if (key === "virtualList" && props.count) props.renderRow!(0)
       return props
     },
   })
   const modules = { "@opencode/ui": ui, "@opencode/plugin": { defineWindow: (setup: unknown) => setup } }
   const tasks: Promise<void>[] = []
+  // Scheduled timers the test fires on demand instead of waiting for them.
+  const delays = new Set<{ fn: () => void }>()
   const context = {
     module: { exports: vi.fn<(ctx: unknown) => void>() },
     require: (id: keyof typeof modules) => modules[id],
-    task: { defer: (fn: () => Promise<void>) => tasks.push(fn()) },
+    task: {
+      defer: (fn: () => Promise<void>) => tasks.push(fn()),
+      delay: (_seconds: number, fn: () => void) => {
+        const entry = { fn }
+        delays.add(entry)
+        return entry
+      },
+      cancel: (entry: unknown) => { delays.delete(entry as { fn: () => void }) },
+    },
   }
   runInNewContext(code, context)
   let command!: { run: () => void; bind: string }
@@ -65,6 +107,7 @@ function desktop() {
     CreateEditor: () => ({ Changed: signal, Submitted: signal, Version: () => 0, Text: () => "" }),
     AddPanel: (spec: typeof panel) => { panel = spec },
     AddCommand: (spec: typeof command) => { command = spec },
+    AddPopover: addPopover,
   })
   const props = { sessionId: "session", directory: "/repo", width: 480 }
   const view = { Memo: (_key: string, _version: string, fn: () => unknown) => fn() }
@@ -78,7 +121,28 @@ function desktop() {
     await controls.get(label)!()
     await render()
   }
-  return { render, press, controls, command, panel, open, rpc, confirm, props, responses }
+  function hover(label: string, entered: boolean) {
+    const handler = hovers.get(label)
+    if (!handler) throw new Error(`No hover handler registered for "${label}"`)
+    handler({ entered })
+  }
+  function selectChange(key: string, value: string) {
+    const handler = selectChanges.get(key)
+    if (!handler) throw new Error(`No select change handler registered for "${key}"`)
+    handler({ value })
+  }
+  function flushDelays() {
+    for (const entry of [...delays]) {
+      delays.delete(entry)
+      entry.fn()
+    }
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+  return {
+    render, press, controls, command, panel, open, rpc, confirm, props, responses,
+    copyText, openExternal, browserAvailable, browserOpen, store,
+    popoverOpen, popoverClose, addPopover, hover, flushDelays, settle, selectChange,
+  }
 }
 
 describe("Desktop plugin", () => {
@@ -141,5 +205,123 @@ describe("Desktop plugin", () => {
     expect(host.rpc).toHaveBeenCalledWith(PLUGIN_ID, "push",
       { directory: "/repo", branch: "main", remote: "origin" }, expect.anything())
     expect(host.rpc.mock.calls.filter(([, method]) => method === "push")).toHaveLength(1)
+  })
+
+  it("fetches the commit body and copies the hash on request", async () => {
+    const host = desktop()
+    host.responses.commitBody = { body: "Detailed **message**" }
+    await host.render()
+    await host.press(commit.subject)
+    expect(host.rpc).toHaveBeenCalledWith(PLUGIN_ID, "commitBody",
+      { directory: "/repo", hash: commit.hash }, expect.anything())
+    await host.press("Copy hash")
+    expect(host.copyText).toHaveBeenCalledWith(commit.hash)
+  })
+
+  it("lists working-tree files beside the status counts", async () => {
+    const host = desktop()
+    host.responses.status = {
+      ...status, clean: false, staged: 1, unstaged: 0, untracked: 1, conflicted: 0,
+      files: [
+        { path: "src/a.ts", previousPath: null, indexStatus: "M", worktreeStatus: "" },
+        { path: "src/b.ts", previousPath: null, indexStatus: "?", worktreeStatus: "?" },
+      ],
+    }
+    await host.render()
+    expect(host.controls.has("Refresh")).toBe(true)
+  })
+
+  it("opens the issues view, fetches issues and opens one in the browser pane", async () => {
+    const host = desktop()
+    host.browserAvailable.mockReturnValue(true)
+    host.responses.issues = {
+      repo: { owner: "o", repo: "r" },
+      issues: [{
+        number: 1, title: "Bug", url: "https://github.com/o/r/issues/1", author: "dev",
+        labels: [{ name: "bug", color: "d73a4a" }], createdAt: 0, updatedAt: 0, comments: 2,
+      }],
+      counts: { open: 1, closed: 0 },
+    }
+    host.browserOpen.mockResolvedValue({ id: "tab" })
+    await host.render()
+    await host.selectChange("view-switcher", "issues")
+    expect(host.rpc).toHaveBeenCalledWith(PLUGIN_ID, "issues",
+      { directory: "/repo", state: "open", sort: "created" }, expect.anything())
+    await host.render()
+    expect(host.controls.has("Closed 0")).toBe(true)
+    await host.press("#1 Bug")
+    expect(host.browserOpen).toHaveBeenCalledWith(
+      { url: "https://github.com/o/r/issues/1", sessionId: "session" })
+    expect(host.openExternal).not.toHaveBeenCalled()
+  })
+
+  it("falls back to the system browser when no browser pane is available", async () => {
+    const host = desktop()
+    host.responses.issues = {
+      repo: { owner: "o", repo: "r" },
+      issues: [{
+        number: 2, title: "Idea", url: "https://github.com/o/r/issues/2", author: "dev",
+        labels: [], createdAt: 0, updatedAt: 0, comments: 0,
+      }],
+      counts: { open: null, closed: null },
+    }
+    await host.render()
+    await host.selectChange("view-switcher", "issues")
+    await host.render()
+    expect(host.controls.has("Open")).toBe(true)
+    await host.press("#2 Idea")
+    expect(host.openExternal).toHaveBeenCalledWith("https://github.com/o/r/issues/2")
+  })
+
+  it("remembers the selected view across panels", async () => {
+    const store = new Map<string, unknown>()
+    const first = desktop(store)
+    await first.render()
+    await first.selectChange("view-switcher", "issues")
+    expect(store.get("panelView")).toEqual({ view: "issues" })
+    first.panel.onClose(first.props)
+    const second = desktop(store)
+    await second.render()
+    expect(second.rpc).toHaveBeenCalledWith(PLUGIN_ID, "issues",
+      { directory: "/repo", state: "open", sort: "created" }, expect.anything())
+    expect(second.controls.has("Closed 0")).toBe(true)
+  })
+
+  it("registers the commit preview popover", () => {
+    const host = desktop()
+    expect(host.addPopover).toHaveBeenCalledWith(expect.objectContaining({
+      id: "commit-preview", title: "Commit preview", width: 440,
+    }))
+  })
+
+  it("previews a commit on hover with its body and closes it on leave", async () => {
+    const host = desktop()
+    host.responses.commitBody = { body: "Full **message** here" }
+    await host.render()
+    host.hover(commit.subject, true)
+    host.flushDelays()
+    await host.settle()
+    expect(host.popoverOpen).toHaveBeenCalledWith(expect.objectContaining({
+      id: "commit-preview", anchorKey: `row:${commit.hash}`,
+      side: "left", align: "start",
+    }))
+    const data = host.popoverOpen.mock.calls[0]![0].data
+    expect(data.body).toBe("Full **message** here")
+    expect(data.subject).toBe(commit.subject)
+    expect(data.hash).toBe(commit.hash)
+    expect(data.byline).toContain(commit.author)
+    host.hover(commit.subject, false)
+    host.flushDelays()
+    expect(host.popoverClose).toHaveBeenCalled()
+  })
+
+  it("does not preview while the commit detail is open", async () => {
+    const host = desktop()
+    await host.render()
+    await host.press(commit.subject)
+    host.hover(commit.subject, true)
+    host.flushDelays()
+    await host.settle()
+    expect(host.popoverOpen).not.toHaveBeenCalled()
   })
 })
