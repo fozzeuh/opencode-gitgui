@@ -677,7 +677,7 @@ export class GitPanel {
         ]),
         repo && note(statusText(repo), status?.conflicted ? "status-danger" : status?.inProgress ? "status-warning" : "text-weak"),
         repo && this.branchList(repo.branches, width),
-        repo && repo.status.files.length > 0 && this.statusFiles(repo.status.files),
+        repo && repo.status.files.length > 0 && this.statusFiles(repo.status.files, version),
         repo && ui.row({ w: "full", wrap: true, gap: 5 }, [
           this.action("Checkout branch…", "checkoutBranch"), this.action("Pull", "pull"),
           this.action("Push", "push"),
@@ -788,16 +788,18 @@ export class GitPanel {
   }
 
   /**
-   * Working-tree files, capped to a few rows so a dirty tree cannot crowd
-   * the commit list out of the panel; the status line above carries the
-   * exact staged/unstaged/untracked counts for the rest.
+   * Working-tree files in a bounded scrollable list, so every changed
+   * file (up to the server cap) can be reached by scrolling without the
+   * list growing to crowd the commit graph out of the panel.
    */
-  private statusFiles(files: readonly GitStatusFile[]) {
-    const shown = files.slice(0, 3)
+  private statusFiles(files: readonly GitStatusFile[], version: string) {
     return ui.col({ w: "full", gap: 4 }, [
-      ...shown.map((file) => this.statusFileRow(file)),
-      files.length > shown.length &&
-        note(`+${files.length - shown.length} more files`),
+      ui.virtualList({
+        key: "status-files", w: "full", maxH: 150, scrollY: true, count: files.length,
+        estimatedRowHeight: 22, version,
+        rowKey: i => `${files[i]!.indexStatus}${files[i]!.worktreeStatus} ${files[i]!.path}`,
+        renderRow: i => this.statusFileRow(files[i]!),
+      }),
       files.length >= STATUS_FILES_LIMIT &&
         note(`Showing the first ${STATUS_FILES_LIMIT} files.`, "status-warning"),
     ])
@@ -856,6 +858,7 @@ export class GitPanel {
           ]),
         ]),
         ui.row({ grow: 1, shrink: true }),
+        this.button("Refresh", () => { void this.fetchIssues() }, this.issuesLoading),
         this.button(`Sort: ${sorts[this.issueSort]}`, () => this.setIssueSort(), this.issuesLoading),
       ]),
       this.issuesRepo && note(`${this.issuesRepo.owner}/${this.issuesRepo.repo}`),

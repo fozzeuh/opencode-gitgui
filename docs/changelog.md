@@ -857,10 +857,13 @@ leaving little room for the commit graph itself.
   long-named branch took a full-width row. Each pill's label is a
   single truncating rich text so the local name cannot be squeezed
   out by the remote name next to it.
-- The working-tree file list shows at most three files plus a
-  `+N more files` line, instead of a 150pt scroll box. The status
-  line still carries the exact staged/unstaged/untracked counts, and
-  the 500-file server cap note is unchanged.
+- The working-tree file list is a bounded scrollable list (150pt,
+  virtualized) containing every changed file up to the server cap, so
+  all files can be reached by scrolling without the section growing
+  to crowd the commit graph out of the panel. The status line still
+  carries the exact staged/unstaged/untracked counts.
+- The issues view gains a Refresh button next to Sort, re-fetching
+  the current state/sort on demand like the pre-native panel.
 - The issues Open/Closed toggle is a single segmented pill again, as
   in the pre-native issues view: one bordered rounded container, the
   active segment filled with a green (open) or purple (closed) status

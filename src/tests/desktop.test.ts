@@ -304,6 +304,8 @@ describe("Desktop plugin", () => {
       { directory: "/repo", state: "open", sort: "created" }, expect.anything())
     await host.render()
     expect(host.controls.has("Closed 0")).toBe(true)
+    await host.press("Refresh")
+    expect(host.rpc.mock.calls.filter(([, method]) => method === "issues")).toHaveLength(2)
     await host.press("#1 Bug")
     expect(host.browserOpen).toHaveBeenCalledWith(
       { url: "https://github.com/o/r/issues/1", sessionId: "session" })
