@@ -7,6 +7,7 @@ import { planAction, type Action, type Repository } from "./actions"
 import { gitClient, type GitClient, type Result } from "./client"
 import { formatCommitDateLabel } from "./commit-date"
 import { gitHubProfileUrl } from "./github-profile"
+import { branchColorMap } from "./colors"
 import { branchText, graphRows, ROW_HEIGHT } from "./graph"
 import { highlightPatch, type HighlightedLine, type TokenKind } from "./highlight"
 import { issueLabelColors } from "./label-color"
@@ -607,21 +608,59 @@ export class GitPanel {
     ])
   }
 
+  /**
+   * The branches present in the repository, as in the pre-native panel:
+   * the first few logical branches with their branch colors (current one
+   * outlined), plus a `+N` for the rest. The header row carries the total.
+   */
+  private branchList(branches: Repository["branches"]) {
+    const labels = combineBranchRefs(branches)
+    if (!labels.length) return false
+    const colors = branchColorMap(labels.map((branch) => branch.name))
+    return ui.row({ w: "full", wrap: true, gap: 5, align: "center" }, [
+      ...labels.slice(0, 8).map((branch) => {
+        const color = colors.get(branch.name)!
+        return ui.box({
+          border: branch.current ? ui.hex(color) : undefined,
+          radius: 4, px: 6, py: 2, help: branchText(branch),
+        }, [
+          ui.row({ gap: 4, align: "center" }, [
+            ui.box({ w: 7, h: 7, radius: 4, fill: ui.hex(color) }),
+            ui.text(branch.name, {
+              size: 10, truncate: true, color: branch.current ? "text-base" : "text-weak",
+              help: branchText(branch),
+            }),
+            branch.remotes.length > 0 && ui.text(branch.remotes.join(", "), {
+              size: 10, truncate: true, color: "text-weak", help: branch.remotes.join(", "),
+            }),
+          ]),
+        ])
+      }),
+      labels.length > 8 && ui.text(`+${labels.length - 8}`, { size: 10, color: "text-weak" }),
+    ])
+  }
+
   private history(width: number, version: string) {
     const repo = this.repo
     const status = repo?.status
+    const branchLabels = repo ? combineBranchRefs(repo.branches) : []
     const recovery = status?.inProgress === "cherry-pick" || status?.inProgress === "revert"
     return ui.col({ w: "full", grow: 1, shrink: true, gap: 8 }, [
       ui.col({ w: "full", px: 10, gap: 8 }, [
         ui.row({ align: "center", gap: 6, w: "full" }, [
           ui.text(this.root ? this.root.split("/").pop() ?? this.root : this.directory,
             { grow: 1, shrink: true, truncate: true, weight: "semibold", help: this.root || this.directory }),
-          ui.text(status?.branch ?? (status ? `Detached HEAD · ${status.head?.slice(0, 8)}` : ""),
+          ui.text(
+            status
+              ? `${status.branch ?? `Detached HEAD · ${status.head?.slice(0, 8)}`}` +
+                (branchLabels.length ? ` · ${branchLabels.length} branches` : "")
+              : "",
             { size: 11, color: "text-weak" }),
           this.button("Refresh", () => this.refresh(), this.loading),
           repo && this.action("Fetch all", "fetchAll"),
         ]),
         repo && note(statusText(repo), status?.conflicted ? "status-danger" : status?.inProgress ? "status-warning" : "text-weak"),
+        repo && this.branchList(repo.branches),
         repo && repo.status.files.length > 0 && this.statusFiles(repo.status.files, version),
         repo && ui.row({ w: "full", wrap: true, gap: 5 }, [
           this.action("Checkout branch…", "checkoutBranch"), this.action("Pull", "pull"),

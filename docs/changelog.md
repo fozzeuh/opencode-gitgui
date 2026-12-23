@@ -803,6 +803,27 @@ copied descriptions and file lists, and explains when restoring the Issues
 view sends a repository name to GitHub. Issue search covers only the first
 API page (100 entries including pull requests).
 
+## Restore branches list in the panel header — 2026-12-23
+
+A report that "branches are not displayed" turned out to be about the
+branches list from the pre-native panel (lost in the 0.2.0 rewrite), not
+about branch tips in the commit graph. Two experimental commits that
+merged starved branch tips into the first history page were reverted
+before release because they disturbed the chronological commit order.
+
+- The header branch label now carries the logical branch count again
+  (`testing · 13 branches`), collapsing each local branch with its
+  remote counterpart at the same tip.
+- Below the status line, the panel lists the first eight logical
+  branches as pills with their branch colors — a colored dot, the local
+  name, and any matching remote refs — with the checked-out branch
+  outlined in its color. Remaining branches collapse into a `+N`
+  overflow, exactly as the pre-native `BranchPill` list behaved.
+- Colors come from the existing stable per-branch color map, so pills
+  match the graph lane colors. No RPC or Git behavior changed.
+- A simulated-host test feeds ten logical branches through the panel
+  and pins the header count, the visible pills, and the `+2` overflow.
+
 ## Current status against the original brief
 
 | Original feature | Status |

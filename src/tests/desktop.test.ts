@@ -67,12 +67,15 @@ function desktop(store = new Map<string, unknown>()) {
   const controls = new Map<string, () => Promise<void>>()
   const hovers = new Map<string, (event: { entered?: boolean }) => void>()
   const selectChanges = new Map<string, (event: { value: string }) => void>()
+  const texts: string[] = []
   const ui = new Proxy({}, {
     get: (_, key) => (props: {
       text?: string; label?: string; key?: string; onPress?: () => Promise<void>;
       onHover?: (event: { entered?: boolean }) => void; onChange?: (event: { value: string }) => void;
       renderRow?: (i: number) => void; count?: number; value?: string; options?: Array<{ value: string; label: string }>
     } = {}) => {
+      if (typeof props === "string") texts.push(props)
+      else if (props.text) texts.push(props.text)
       if (props.onPress) controls.set(props.text ?? props.label!, props.onPress)
       if (props.onHover && props.label) hovers.set(props.label, props.onHover)
       if (props.onChange && props.key) selectChanges.set(props.key, props.onChange)
@@ -139,7 +142,7 @@ function desktop(store = new Map<string, unknown>()) {
   }
   const settle = () => new Promise(resolve => setTimeout(resolve, 0))
   return {
-    render, press, controls, command, panel, open, rpc, confirm, props, responses,
+    render, press, controls, command, panel, open, rpc, confirm, props, responses, texts,
     copyText, openExternal, browserAvailable, browserOpen, store,
     popoverOpen, popoverClose, addPopover, hover, flushDelays, settle, selectChange,
   }
@@ -157,6 +160,31 @@ describe("Desktop plugin", () => {
     expect(host.command.bind).toBe("mod+shift+g")
     host.command.run()
     expect(host.open).toHaveBeenCalledWith(PANEL_ID)
+  })
+
+  it("lists the repository branches in the history header", async () => {
+    const host = desktop()
+    const feature = (index: number) => ({
+      name: `feature-${index}`, hash: String(index).padStart(40, "0"), remote: false, current: false,
+    })
+    host.responses.branches = {
+      branches: [
+        { name: "main", hash: commit.hash, remote: false, current: true },
+        { name: "origin/main", hash: commit.hash, remote: true, current: false },
+        ...Array.from({ length: 9 }, (_, index) => feature(index + 1)),
+      ],
+    }
+    await host.render()
+    // Header carries the logical branch count; local and remote refs for
+    // main collapse into one entry, leaving nine features: eight pills
+    // plus a "+2" overflow, mirroring the pre-native panel list.
+    expect(host.texts).toContain("main · 10 branches")
+    expect(host.texts).toContain("main")
+    expect(host.texts).toContain("origin/main")
+    expect(host.texts).toContain("feature-7")
+    expect(host.texts).toContain("+2")
+    expect(host.texts).not.toContain("feature-8")
+    expect(host.texts).not.toContain("feature-9")
   })
 
   it("loads once per panel, scopes requests and opens the selected commit's patch", async () => {
