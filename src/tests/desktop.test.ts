@@ -31,7 +31,12 @@ function desktop(store = new Map<string, unknown>()) {
     push: { ok: true }, reset: { ok: true },
     issues: { repo: { owner: "o", repo: "r" }, issues: [], counts: { open: 0, closed: 0 } },
   }
+  const failures = { remaining: 0 }
   const rpc = vi.fn(async (_id: string, method: string, input?: Record<string, unknown>) => {
+    if (failures.remaining > 0) {
+      failures.remaining -= 1
+      throw new Error("RPC is unavailable: git-graph")
+    }
     if (!(method in responses)) throw new Error(`Unexpected call to ${method}`)
     // The host wraps this input in the server's Rpc.Input ({ input: ... })
     // envelope; a pre-wrapped body would double-wrap and fail validation.
@@ -142,7 +147,7 @@ function desktop(store = new Map<string, unknown>()) {
   }
   const settle = () => new Promise(resolve => setTimeout(resolve, 0))
   return {
-    render, press, controls, command, panel, open, rpc, confirm, props, responses, texts,
+    render, press, controls, command, panel, open, rpc, confirm, props, responses, texts, failures,
     copyText, openExternal, browserAvailable, browserOpen, store,
     popoverOpen, popoverClose, addPopover, hover, flushDelays, settle, selectChange,
   }
@@ -185,6 +190,24 @@ describe("Desktop plugin", () => {
     expect(host.texts).toContain("+2")
     expect(host.texts).not.toContain("feature-8")
     expect(host.texts).not.toContain("feature-9")
+  })
+
+  it("retries transient RPC failures instead of surfacing them on workspace switch", async () => {
+    const host = desktop()
+    // The first calls land while the new location's server is still
+    // registering the plugin; reads must retry until it answers.
+    host.failures.remaining = 3
+    // Render without awaiting: its refresh task parks on the retry timer,
+    // so fire the timers from the test until the calls go through.
+    const rendering = host.render()
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      host.flushDelays()
+      await host.settle()
+    }
+    await rendering
+    await host.render()
+    expect(host.texts).not.toContain("RPC is unavailable: git-graph")
+    expect(host.controls.has(commit.subject)).toBe(true)
   })
 
   it("loads once per panel, scopes requests and opens the selected commit's patch", async () => {

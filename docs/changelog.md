@@ -824,6 +824,27 @@ before release because they disturbed the chronological commit order.
 - A simulated-host test feeds ten logical branches through the panel
   and pins the header count, the visible pills, and the `+2` overflow.
 
+## Retry transient RPC failures on workspace switch — 2026-12-23
+
+Switching workspaces boots a new server/location, and the panel's first
+calls could land before the plugin registered on it (`RPC is
+unavailable: git-graph`) or while the bridge connection was being
+rebuilt (`connection dropped: Peer disconnected`). The panel surfaced
+those as errors, and the first manual refresh hit the same race; only
+the second refresh worked.
+
+- Read-only RPC calls (`history`, `branches`, `tags`, `status`,
+  `remotes`, `branchesContaining`, commit readers, `issues`) now retry
+  transient unavailable/disconnected failures with backoff
+  (0.3s doubling to 4.8s) in the GUI client, so the first load after a
+  workspace switch simply waits for the server instead of erroring.
+- Write actions are never retried automatically: a dropped connection
+  cannot prove the action did not run, and every write already goes
+  through an explicit confirmation in the panel.
+- Genuine errors (invalid input, Git failures) are unchanged and still
+  surface immediately. A simulated-host test fails the first calls with
+  "RPC is unavailable" and verifies the panel recovers on its own.
+
 ## Current status against the original brief
 
 | Original feature | Status |
