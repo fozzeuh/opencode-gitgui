@@ -854,7 +854,9 @@ leaving little room for the commit graph itself.
 - Branch pills are now laid out in a two-column grid at half panel
   width with truncating local and remote names, and at most six are
   shown (three rows) before the `+N` overflow. Previously each
-  long-named branch took a full-width row.
+  long-named branch took a full-width row. Each pill's label is a
+  single truncating rich text so the local name cannot be squeezed
+  out by the remote name next to it.
 - The working-tree file list shows at most three files plus a
   `+N more files` line, instead of a 150pt scroll box. The status
   line still carries the exact staged/unstaged/untracked counts, and

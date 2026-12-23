@@ -80,7 +80,12 @@ function desktop(store = new Map<string, unknown>()) {
       renderRow?: (i: number) => void; count?: number; value?: string; options?: Array<{ value: string; label: string }>
     } = {}) => {
       if (typeof props === "string") texts.push(props)
-      else if (props.text) texts.push(props.text)
+      else if (Array.isArray(props)) {
+        for (const segment of props as Array<string | { text?: string }>) {
+          if (typeof segment === "string") texts.push(segment)
+          else if (segment?.text) texts.push(segment.text)
+        }
+      } else if (props.text) texts.push(props.text)
       if (props.onPress) controls.set(props.text ?? props.label!, props.onPress)
       if (props.onHover && props.label) hovers.set(props.label, props.onHover)
       if (props.onChange && props.key) selectChanges.set(props.key, props.onChange)
@@ -185,7 +190,7 @@ describe("Desktop plugin", () => {
     // two columns plus a "+4" overflow keeps the header compact.
     expect(host.texts).toContain("main · 10 branches")
     expect(host.texts).toContain("main")
-    expect(host.texts).toContain("origin/main")
+    expect(host.texts.some((text) => text.includes("origin/main"))).toBe(true)
     expect(host.texts).toContain("feature-5")
     expect(host.texts).toContain("+4")
     expect(host.texts).not.toContain("feature-6")

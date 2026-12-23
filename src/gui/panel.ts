@@ -630,7 +630,9 @@ export class GitPanel {
     const labels = combineBranchRefs(branches)
     if (!labels.length) return false
     const colors = branchColorMap(labels.map((branch) => branch.name))
-    const pillWidth = Math.max(110, Math.floor((panelWidth - 25) / 2))
+    // Half the panel minus outer padding, the wrap gap, and the pill's own
+    // padding/border, so two pills really do fit on each row.
+    const pillWidth = Math.max(100, Math.floor((panelWidth - 45) / 2))
     return ui.row({ w: "full", wrap: true, gap: 5, align: "center" }, [
       ...labels.slice(0, 6).map((branch) => {
         const color = colors.get(branch.name)!
@@ -641,13 +643,11 @@ export class GitPanel {
         }, [
           ui.row({ gap: 4, align: "center", w: "full" }, [
             ui.box({ w: 7, h: 7, radius: 4, fill: ui.hex(color) }),
-            ui.text(branch.name, {
-              size: 10, truncate: true, grow: 1, shrink: true,
-              color: branch.current ? "text-base" : "text-weak",
-              help: branchText(branch),
-            }),
-            branch.remotes.length > 0 && ui.text(branch.remotes.join(", "), {
-              size: 10, truncate: true, shrink: true, color: "text-weak", help: branch.remotes.join(", "),
+            ui.rich([
+              { text: branch.name, color: branch.current ? "text-base" as const : "text-weak" as const },
+              ...branch.remotes.map((remote) => ({ text: ` ${remote}`, color: "text-weak" as const })),
+            ], {
+              size: 10, truncate: true, grow: 1, shrink: true, help: branchText(branch),
             }),
           ]),
         ])
