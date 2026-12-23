@@ -1,9 +1,6 @@
 import ui from "@opencode/ui"
 
-/** The popover id registered in the window entry and opened from history rows. */
-export const PREVIEW_POPOVER_ID = "commit-preview"
-
-/** Everything the preview needs; passed through `Popover.Open` as `data`. */
+/** Everything the hover preview needs; built per history row. */
 export interface PreviewData {
   readonly hash: string
   readonly subject: string
@@ -24,7 +21,7 @@ function note(text: string, color: SemanticToken = "text-weak") {
  * copy actions and the whole-commit file list live in the detail view.
  */
 export function commitPreviewNode(data: PreviewData): UiNode {
-  return ui.col({ w: "full", gap: 6 }, [
+  return ui.col({ w: 400, gap: 6 }, [
     ui.text(data.subject, { weight: "semibold", size: 13, wrap: true, selectable: true }),
     ui.text(data.byline, { size: 11, color: "text-weak", wrap: true, help: data.date }),
     ui.text(data.hash, { size: 11, mono: true, color: "text-weak", wrap: true, selectable: true }),

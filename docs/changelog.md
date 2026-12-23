@@ -869,6 +869,29 @@ leaving little room for the commit graph itself.
   active segment filled with a green (open) or purple (closed) status
   dot. Counts stay in the segment labels.
 
+## Rewrite hover preview on the host tooltip — 2026-12-23
+
+The commit hover preview never appeared in Desktop. Diagnosis on a
+live Desktop session showed the hover handler fires, but the host
+flickers `entered` true/false repeatedly while the pointer rests on a
+row, which starved every timer-based open/close scheme (each leave
+cancelled or grace-killed the pending open before it could fire).
+
+- The preview is now a host-owned `ui.tooltip` wrapping each history
+  row: the host owns hover intent, placement and dismissal, so flicker
+  is handled by the host instead of by plugin timers. All preview
+  timer/session state is deleted.
+- Hovering a row fetches the commit body once (cached, de-duplicated
+  while in flight) and re-renders, so the tooltip surface fills with
+  the description; subject, author, date, hash and refs were already
+  known synchronously.
+- The row's old per-text `help` tooltips were removed — nested
+  tooltips shadowed the preview surface.
+- The now-unused popover registration was removed from the window
+  entry. Simulated-host tests pin the tooltip structure, the single
+  body fetch under enter/leave flicker, and the absence of a tooltip
+  in the detail view.
+
 ## Current status against the original brief
 
 | Original feature | Status |

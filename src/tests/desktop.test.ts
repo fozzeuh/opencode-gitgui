@@ -73,12 +73,17 @@ function desktop(store = new Map<string, unknown>()) {
   const hovers = new Map<string, (event: { entered?: boolean }) => void>()
   const selectChanges = new Map<string, (event: { value: string }) => void>()
   const texts: string[] = []
+  const tooltips = new Map<string, { props: Record<string, unknown>; children: unknown }>()
   const ui = new Proxy({}, {
     get: (_, key) => (props: {
       text?: string; label?: string; key?: string; onPress?: () => Promise<void>;
       onHover?: (event: { entered?: boolean }) => void; onChange?: (event: { value: string }) => void;
       renderRow?: (i: number) => void; count?: number; value?: string; options?: Array<{ value: string; label: string }>
-    } = {}) => {
+      source?: string
+    } = {}, ...rest: unknown[]) => {
+      if (key === "tooltip") {
+        tooltips.set(props.key ?? "", { props: props as Record<string, unknown>, children: rest[0] })
+      }
       if (typeof props === "string") texts.push(props)
       else if (Array.isArray(props)) {
         for (const segment of props as Array<string | { text?: string }>) {
@@ -86,6 +91,7 @@ function desktop(store = new Map<string, unknown>()) {
           else if (segment?.text) texts.push(segment.text)
         }
       } else if (props.text) texts.push(props.text)
+      if (props.source) texts.push(props.source)
       if (props.onPress) controls.set(props.text ?? props.label!, props.onPress)
       if (props.onHover && props.label) hovers.set(props.label, props.onHover)
       if (props.onChange && props.key) selectChanges.set(props.key, props.onChange)
@@ -126,6 +132,7 @@ function desktop(store = new Map<string, unknown>()) {
   const view = { Memo: (_key: string, _version: string, fn: () => unknown) => fn() }
   async function render() {
     controls.clear()
+    tooltips.clear()
     panel.render(view, props)
     await Promise.all(tasks)
     panel.render(view, props)
@@ -152,7 +159,7 @@ function desktop(store = new Map<string, unknown>()) {
   }
   const settle = () => new Promise(resolve => setTimeout(resolve, 0))
   return {
-    render, press, controls, command, panel, open, rpc, confirm, props, responses, texts, failures,
+    render, press, controls, command, panel, open, rpc, confirm, props, responses, texts, failures, tooltips,
     copyText, openExternal, browserAvailable, browserOpen, store,
     popoverOpen, popoverClose, addPopover, hover, flushDelays, settle, selectChange,
   }
@@ -344,41 +351,48 @@ describe("Desktop plugin", () => {
     expect(second.controls.has("Closed 0")).toBe(true)
   })
 
-  it("registers the commit preview popover", () => {
-    const host = desktop()
-    expect(host.addPopover).toHaveBeenCalledWith(expect.objectContaining({
-      id: "commit-preview", title: "Commit preview", width: 440,
-    }))
-  })
-
-  it("previews a commit on hover with its body and closes it on leave", async () => {
+  it("previews a commit on hover with its body", async () => {
     const host = desktop()
     host.responses.commitBody = { body: "Full **message** here" }
     await host.render()
     host.hover(commit.subject, true)
-    host.flushDelays()
     await host.settle()
-    expect(host.popoverOpen).toHaveBeenCalledWith(expect.objectContaining({
-      id: "commit-preview", anchorKey: `row:${commit.hash}`,
-      side: "left", align: "start",
-    }))
-    const data = host.popoverOpen.mock.calls[0]![0].data
-    expect(data.body).toBe("Full **message** here")
-    expect(data.subject).toBe(commit.subject)
-    expect(data.hash).toBe(commit.hash)
-    expect(data.byline).toContain(commit.author)
+    await host.render()
+    // The row carries a host-owned tooltip whose surface is the preview
+    // card; the body is fetched on hover and rendered as Markdown.
+    const tooltip = host.tooltips.get(`row:${commit.hash}`)
+    expect(tooltip?.props).toMatchObject({ side: "left", align: "start" })
+    expect(tooltip?.children).toBeTruthy()
+    expect(host.texts).toContain("Full **message** here")
+    expect(host.texts).toContain(commit.subject)
+    expect(host.texts).toContain(commit.hash)
+    expect(host.rpc.mock.calls.filter(([, method]) => method === "commitBody")).toHaveLength(1)
+  })
+
+  it("previews despite enter/leave flicker on the row", async () => {
+    const host = desktop()
+    host.responses.commitBody = { body: "Full **message** here" }
+    await host.render()
+    // The real host can flicker entered true/false while the pointer
+    // rests on a row; the host-owned tooltip makes that harmless and
+    // the body fetch stays de-duplicated.
+    host.hover(commit.subject, true)
     host.hover(commit.subject, false)
-    host.flushDelays()
-    expect(host.popoverClose).toHaveBeenCalled()
+    host.hover(commit.subject, true)
+    host.hover(commit.subject, false)
+    host.hover(commit.subject, true)
+    await host.settle()
+    await host.render()
+    expect(host.tooltips.has(`row:${commit.hash}`)).toBe(true)
+    expect(host.rpc.mock.calls.filter(([, method]) => method === "commitBody")).toHaveLength(1)
   })
 
   it("does not preview while the commit detail is open", async () => {
     const host = desktop()
     await host.render()
     await host.press(commit.subject)
-    host.hover(commit.subject, true)
-    host.flushDelays()
-    await host.settle()
-    expect(host.popoverOpen).not.toHaveBeenCalled()
+    // The detail view replaces the history list, so no row (and hence
+    // no hover tooltip) is rendered there.
+    expect(host.tooltips.size).toBe(0)
   })
 })

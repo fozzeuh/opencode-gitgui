@@ -11,12 +11,8 @@ import { branchColorMap } from "./colors"
 import { branchText, graphRows, ROW_HEIGHT } from "./graph"
 import { highlightPatch, type HighlightedLine, type TokenKind } from "./highlight"
 import { issueLabelColors } from "./label-color"
-import { PREVIEW_POPOVER_ID, type PreviewData } from "./preview"
+import { commitPreviewNode, type PreviewData } from "./preview"
 
-/** Hover seconds before the commit preview opens, and the pointer grace
- * period before it closes after leaving a row. */
-const PREVIEW_DELAY = 0.8
-const PREVIEW_GRACE = 0.4
 const PREVIEW_BODY_CACHE = 64
 
 const tokenColors: Record<TokenKind, SemanticToken> = {
@@ -109,15 +105,12 @@ export class GitPanel {
   private readonly connections: Connection[]
   private readonly dialog: DialogService
   private readonly toast: ToastService
-  private readonly popover: PopoverService
   /** Last selected view, remembered app-wide so tabs and sessions share it. */
   private readonly viewStore: StoreValue<{ view: PanelView }>
   private timer?: TaskHandle
   private ageTimer?: TaskHandle
-  private previewTimer?: TaskHandle
-  private previewClose?: TaskHandle
-  private previewRequest = 0
   private bodies = new Map<string, string>()
+  private loadingBodies = new Set<string>()
   private disposed = false
   private generation = 0
   private loading = true
@@ -152,7 +145,6 @@ export class GitPanel {
     this.git = gitClient(ctx.GetService("Server"), server, directory)
     this.dialog = ctx.GetService("Dialog")
     this.toast = ctx.GetService("Toast")
-    this.popover = ctx.GetService("Popover")
     this.viewStore = ctx.GetService("Store").Value("panelView", { view: "history" })
     this.changed = ctx.CreateSignal()
     this.editor = ctx.CreateEditor("")
@@ -207,7 +199,6 @@ export class GitPanel {
     this.generation++
     this.detail = this.patch = undefined
     this.cancelSearch()
-    this.closePreview()
     if (this.ageTimer !== undefined) task.cancel(this.ageTimer)
     for (const connection of this.connections) connection.Disconnect()
   }
@@ -252,7 +243,6 @@ export class GitPanel {
     this.loading = true
     this.error = ""
     this.detail = this.patch = undefined
-    this.closePreview()
     if (!append) this.selected = undefined
     this.changed.Fire()
     try {
@@ -288,7 +278,6 @@ export class GitPanel {
 
   private async inspect(index: number) {
     if (this.busy || this.loading) return
-    this.closePreview()
     const commit = this.rows[index]!.commit
     const detail: Detail = { commit }
     this.detail = detail
@@ -307,101 +296,41 @@ export class GitPanel {
   }
 
   /**
-   * Hover intent for the commit preview: open it after a short delay, and
-   * close it a grace period after the pointer leaves, so a brief trip
-   * between rows does not flicker. The host owns placement and dismissal.
+   * Fetch a commit body for the hover preview, once per hash. The
+   * preview itself is a host-owned `ui.tooltip` around the row (see
+   * historyRow): the host owns hover intent and dismissal, which
+   * matters because its enter/leave events flicker while the pointer
+   * rests on a row — hand-rolled open/close timers around those
+   * events starve and the preview never appears. Here the hover
+   * handler only starts the fetch; when it lands, a re-render fills
+   * the tooltip surface with the body.
    */
-  private rowHovered(index: number, entered: boolean) {
-    if (this.disposed) return
-    if (!this.previewable()) {
-      if (!entered) this.cancelPreviewTimers()
-      return
-    }
-    if (!entered) {
-      this.cancelPreviewOpen()
-      this.cancelPreviewClose()
-      this.previewClose = task.delay(PREVIEW_GRACE, () => {
-        this.previewClose = undefined
-        this.closePreview()
-      })
-      return
-    }
-    this.cancelPreviewTimers()
-    const row = this.rows[index]
-    if (!row) return
-    const hash = row.commit.hash
-    this.previewTimer = task.delay(PREVIEW_DELAY, () => {
-      this.previewTimer = undefined
-      void this.openPreview(index, hash)
-    })
-  }
-
-  private previewable() {
-    return this.view() === "history" && !this.detail && !this.patch && !this.loading
-  }
-
-  private cancelPreviewOpen() {
-    if (this.previewTimer !== undefined) task.cancel(this.previewTimer)
-    this.previewTimer = undefined
-  }
-
-  private cancelPreviewClose() {
-    if (this.previewClose !== undefined) task.cancel(this.previewClose)
-    this.previewClose = undefined
-  }
-
-  private cancelPreviewTimers() {
-    this.cancelPreviewOpen()
-    this.cancelPreviewClose()
-  }
-
-  private closePreview() {
-    this.previewRequest++
-    this.cancelPreviewTimers()
-    this.popover.Close()
-  }
-
-  private async openPreview(index: number, hash: string) {
-    const request = ++this.previewRequest
+  private async loadPreviewBody(hash: string) {
+    if (this.bodies.has(hash) || this.loadingBodies.has(hash)) return
+    this.loadingBodies.add(hash)
     try {
-      const commit = this.rows[index]?.commit
-      if (!commit || commit.hash !== hash || this.disposed || !this.previewable()) return
-      let body = this.bodies.get(hash)
-      if (body === undefined) {
-        try {
-          body = (await this.git("commitBody", { hash })).body
-          this.cacheBody(hash, body)
-        } catch {
-          body = ""
-        }
-      }
-      if (request !== this.previewRequest || this.disposed || !this.previewable()) return
-      const row = this.rows[index]
-      if (!row || row.commit.hash !== hash) return
-      const data: PreviewData = {
-        hash: commit.hash,
-        subject: commit.subject || "(no subject)",
-        byline: `${commit.author} · ${formatCommitDateLabel(commit.timestamp)}`,
-        date: date(commit),
-        refs: row.refs,
-        body,
-      }
-      // Open in the main area beside the panel, level with the hovered row —
-      // where the old portal preview appeared. The host clamps at edges.
-      this.popover.Open({
-        id: PREVIEW_POPOVER_ID,
-        anchorKey: `row:${commit.hash}`,
-        side: "left",
-        align: "start",
-        gap: 8,
-        data,
-      })
-    } catch (error) {
-      // Surface failures instead of failing silently on hover.
-      if (!this.disposed) {
-        this.error = `Commit preview failed: ${message(error)}`
-        this.changed.Fire()
-      }
+      const { body } = await this.git("commitBody", { hash })
+      this.cacheBody(hash, body)
+      if (!this.disposed) this.changed.Fire()
+    } catch {
+      // Leave uncached so the next hover retries; the preview shows
+      // the "no description" note in the meantime.
+    } finally {
+      this.loadingBodies.delete(hash)
+    }
+  }
+
+  private previewData(index: number): PreviewData | undefined {
+    const row = this.rows[index]
+    if (!row) return undefined
+    const { commit } = row
+    return {
+      hash: commit.hash,
+      subject: commit.subject || "(no subject)",
+      byline: `${commit.author} \u00b7 ${formatCommitDateLabel(commit.timestamp)}`,
+      date: date(commit),
+      refs: row.refs,
+      body: this.bodies.get(commit.hash) ?? "",
     }
   }
 
@@ -600,22 +529,30 @@ export class GitPanel {
   private historyRow(index: number, width: number) {
     const { commit, refs, color } = this.rows[index]!
     const subject = commit.subject || "(no subject)"
-    return ui.row({
+    const row = ui.row({
       key: `row:${commit.hash}`, w: "full", h: ROW_HEIGHT, gap: 8, px: 8, align: "center",
       role: "button", label: subject, hover: "surface-hover", press: "surface-press",
       selected: this.selected === index, onPress: () => this.inspect(index),
-      onHover: event => this.rowHovered(index, event.entered === true),
+      onHover: event => { if (event.entered === true) void this.loadPreviewBody(commit.hash) },
     }, [
       this.lane(this.rows[index]!, width),
       ui.col({ grow: 1, shrink: true, gap: 3 }, [
-        ui.text(subject, { size: 13, weight: "medium", truncate: true, help: subject }),
+        ui.text(subject, { size: 13, weight: "medium", truncate: true }),
         ui.rich([
           refs && { text: `${refs}   `, color: ui.hex(color), bold: true },
           { text: commit.hash.slice(0, 8), mono: true },
           `   ${commit.author} · ${formatCommitDateLabel(commit.timestamp)}`,
-        ], { size: 11, color: "text-weak", truncate: true, help: refs }),
+        ], { size: 11, color: "text-weak", truncate: true }),
       ]),
     ])
+    const data = this.previewData(index)
+    if (!data) return row
+    // Host-owned hover preview: the tooltip surface beside the row,
+    // opening in the main area like the old portal preview did.
+    return ui.tooltip(
+      { key: `row:${commit.hash}`, side: "left", align: "start", gap: 8 },
+      [row, commitPreviewNode(data)],
+    )
   }
 
   /**
