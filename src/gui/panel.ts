@@ -558,12 +558,22 @@ export class GitPanel {
     })
   }
 
-  private issueStateButton(label: string, count: number | null, active: boolean, onPress: () => void) {
+  /**
+   * One segment of the Open/Closed pill from the pre-native issues view:
+   * a rounded segment with a status dot, filled when active. The pair is
+   * wrapped in a single bordered pill at the call site.
+   */
+  private issueStateSegment(label: string, count: number | null, active: boolean, dot: string, onPress: () => void) {
     const displayText = `${label}${count === null ? "" : ` ${count.toLocaleString()}`}`
-    return ui.button({
-      text: displayText, size: "small", variant: active ? "contrast" : "neutral",
-      pressed: active, disabled: this.issuesLoading, onPress,
-    })
+    return ui.row({
+      role: "button", label: displayText, align: "center", gap: 6, px: 12, py: 6, radius: 16,
+      fill: active ? ui.hex("#26334d") : undefined,
+      hover: "surface-hover", press: "surface-press",
+      onPress,
+    }, [
+      ui.box({ w: 8, h: 8, radius: 4, fill: ui.hex(active ? dot : "#8d8d8d") }),
+      ui.text(displayText, { size: 12, weight: active ? "semibold" : "medium" }),
+    ])
   }
 
   private action(label: string, action: Action) {
@@ -610,33 +620,39 @@ export class GitPanel {
 
   /**
    * The branches present in the repository, as in the pre-native panel:
-   * the first few logical branches with their branch colors (current one
-   * outlined), plus a `+N` for the rest. The header row carries the total.
+   * logical branches with their branch colors (current one outlined) in a
+   * two-column grid, plus a `+N` for the rest. The header row carries the
+   * total. Pills are half-width with truncating text and at most six are
+   * shown (three rows), so a repository with many long-named branches
+   * cannot crowd the commit list out of the panel.
    */
-  private branchList(branches: Repository["branches"]) {
+  private branchList(branches: Repository["branches"], panelWidth: number) {
     const labels = combineBranchRefs(branches)
     if (!labels.length) return false
     const colors = branchColorMap(labels.map((branch) => branch.name))
+    const pillWidth = Math.max(110, Math.floor((panelWidth - 25) / 2))
     return ui.row({ w: "full", wrap: true, gap: 5, align: "center" }, [
-      ...labels.slice(0, 8).map((branch) => {
+      ...labels.slice(0, 6).map((branch) => {
         const color = colors.get(branch.name)!
         return ui.box({
+          w: pillWidth, shrink: true,
           border: branch.current ? ui.hex(color) : undefined,
           radius: 4, px: 6, py: 2, help: branchText(branch),
         }, [
-          ui.row({ gap: 4, align: "center" }, [
+          ui.row({ gap: 4, align: "center", w: "full" }, [
             ui.box({ w: 7, h: 7, radius: 4, fill: ui.hex(color) }),
             ui.text(branch.name, {
-              size: 10, truncate: true, color: branch.current ? "text-base" : "text-weak",
+              size: 10, truncate: true, grow: 1, shrink: true,
+              color: branch.current ? "text-base" : "text-weak",
               help: branchText(branch),
             }),
             branch.remotes.length > 0 && ui.text(branch.remotes.join(", "), {
-              size: 10, truncate: true, color: "text-weak", help: branch.remotes.join(", "),
+              size: 10, truncate: true, shrink: true, color: "text-weak", help: branch.remotes.join(", "),
             }),
           ]),
         ])
       }),
-      labels.length > 8 && ui.text(`+${labels.length - 8}`, { size: 10, color: "text-weak" }),
+      labels.length > 6 && ui.text(`+${labels.length - 6}`, { size: 10, color: "text-weak" }),
     ])
   }
 
@@ -660,8 +676,8 @@ export class GitPanel {
           repo && this.action("Fetch all", "fetchAll"),
         ]),
         repo && note(statusText(repo), status?.conflicted ? "status-danger" : status?.inProgress ? "status-warning" : "text-weak"),
-        repo && this.branchList(repo.branches),
-        repo && repo.status.files.length > 0 && this.statusFiles(repo.status.files, version),
+        repo && this.branchList(repo.branches, width),
+        repo && repo.status.files.length > 0 && this.statusFiles(repo.status.files),
         repo && ui.row({ w: "full", wrap: true, gap: 5 }, [
           this.action("Checkout branch…", "checkoutBranch"), this.action("Pull", "pull"),
           this.action("Push", "push"),
@@ -771,14 +787,17 @@ export class GitPanel {
     ])
   }
 
-  private statusFiles(files: readonly GitStatusFile[], version: string) {
+  /**
+   * Working-tree files, capped to a few rows so a dirty tree cannot crowd
+   * the commit list out of the panel; the status line above carries the
+   * exact staged/unstaged/untracked counts for the rest.
+   */
+  private statusFiles(files: readonly GitStatusFile[]) {
+    const shown = files.slice(0, 3)
     return ui.col({ w: "full", gap: 4 }, [
-      ui.virtualList({
-        key: "status-files", w: "full", maxH: 150, scrollY: true, count: files.length,
-        estimatedRowHeight: 22, version,
-        rowKey: i => `${files[i]!.indexStatus}${files[i]!.worktreeStatus} ${files[i]!.path}`,
-        renderRow: i => this.statusFileRow(files[i]!),
-      }),
+      ...shown.map((file) => this.statusFileRow(file)),
+      files.length > shown.length &&
+        note(`+${files.length - shown.length} more files`),
       files.length >= STATUS_FILES_LIMIT &&
         note(`Showing the first ${STATUS_FILES_LIMIT} files.`, "status-warning"),
     ])
@@ -828,10 +847,14 @@ export class GitPanel {
         clearable: true, w: "full",
       }),
       ui.row({ w: "full", wrap: true, gap: 5, align: "center" }, [
-        this.issueStateButton("Open", this.issuesCounts.open, this.issueState === "open",
-          () => this.setIssueState("open")),
-        this.issueStateButton("Closed", this.issuesCounts.closed, this.issueState === "closed",
-          () => this.setIssueState("closed")),
+        ui.box({ border: ui.hex("#45454f"), radius: 20, px: 2, py: 2 }, [
+          ui.row({ gap: 2, align: "center" }, [
+            this.issueStateSegment("Open", this.issuesCounts.open, this.issueState === "open",
+              "#42be65", () => this.setIssueState("open")),
+            this.issueStateSegment("Closed", this.issuesCounts.closed, this.issueState === "closed",
+              "#a371f7", () => this.setIssueState("closed")),
+          ]),
+        ]),
         ui.row({ grow: 1, shrink: true }),
         this.button(`Sort: ${sorts[this.issueSort]}`, () => this.setIssueSort(), this.issuesLoading),
       ]),

@@ -181,15 +181,14 @@ describe("Desktop plugin", () => {
     }
     await host.render()
     // Header carries the logical branch count; local and remote refs for
-    // main collapse into one entry, leaving nine features: eight pills
-    // plus a "+2" overflow, mirroring the pre-native panel list.
+    // main collapse into one entry, leaving nine features: six pills in
+    // two columns plus a "+4" overflow keeps the header compact.
     expect(host.texts).toContain("main · 10 branches")
     expect(host.texts).toContain("main")
     expect(host.texts).toContain("origin/main")
-    expect(host.texts).toContain("feature-7")
-    expect(host.texts).toContain("+2")
-    expect(host.texts).not.toContain("feature-8")
-    expect(host.texts).not.toContain("feature-9")
+    expect(host.texts).toContain("feature-5")
+    expect(host.texts).toContain("+4")
+    expect(host.texts).not.toContain("feature-6")
   })
 
   it("retries transient RPC failures instead of surfacing them on workspace switch", async () => {

@@ -845,6 +845,25 @@ the second refresh worked.
   surface immediately. A simulated-host test fails the first calls with
   "RPC is unavailable" and verifies the panel recovers on its own.
 
+## Compact panel header and issues pill — 2026-12-23
+
+With many branches and many uncommitted files, the restored branches
+list and the working-tree file list consumed most of the panel,
+leaving little room for the commit graph itself.
+
+- Branch pills are now laid out in a two-column grid at half panel
+  width with truncating local and remote names, and at most six are
+  shown (three rows) before the `+N` overflow. Previously each
+  long-named branch took a full-width row.
+- The working-tree file list shows at most three files plus a
+  `+N more files` line, instead of a 150pt scroll box. The status
+  line still carries the exact staged/unstaged/untracked counts, and
+  the 500-file server cap note is unchanged.
+- The issues Open/Closed toggle is a single segmented pill again, as
+  in the pre-native issues view: one bordered rounded container, the
+  active segment filled with a green (open) or purple (closed) status
+  dot. Counts stay in the segment labels.
+
 ## Current status against the original brief
 
 | Original feature | Status |
