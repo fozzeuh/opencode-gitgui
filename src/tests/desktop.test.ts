@@ -361,7 +361,7 @@ describe("Desktop plugin", () => {
     // The row carries a host-owned tooltip whose surface is the preview
     // card; the body is fetched on hover and rendered as Markdown.
     const tooltip = host.tooltips.get(`row:${commit.hash}`)
-    expect(tooltip?.props).toMatchObject({ side: "left", align: "start" })
+    expect(tooltip?.props).toMatchObject({ side: "left", align: "start", open: true })
     expect(tooltip?.children).toBeTruthy()
     expect(host.texts).toContain("Full **message** here")
     expect(host.texts).toContain(commit.subject)
@@ -383,8 +383,33 @@ describe("Desktop plugin", () => {
     host.hover(commit.subject, true)
     await host.settle()
     await host.render()
-    expect(host.tooltips.has(`row:${commit.hash}`)).toBe(true)
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: true })
     expect(host.rpc.mock.calls.filter(([, method]) => method === "commitBody")).toHaveLength(1)
+  })
+
+  it("closes after sustained absence and reopens on a second hover", async () => {
+    const host = desktop()
+    host.responses.commitBody = { body: "Full **message** here" }
+    await host.render()
+    host.hover(commit.subject, true)
+    await host.settle()
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: true })
+    // Brief flicker leaves do not close it...
+    host.hover(commit.subject, false)
+    host.hover(commit.subject, true)
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: true })
+    // ...but 0.8s of continuous absence does.
+    host.hover(commit.subject, false)
+    for (let tick = 0; tick < 8; tick += 1) host.flushDelays()
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: false })
+    // And the next hover opens it again.
+    host.hover(commit.subject, true)
+    await host.settle()
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: true })
   })
 
   it("does not preview while the commit detail is open", async () => {

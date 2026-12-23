@@ -887,6 +887,13 @@ cancelled or grace-killed the pending open before it could fire).
   known synchronously.
 - The row's old per-text `help` tooltips were removed — nested
   tooltips shadowed the preview surface.
+- Repeat hovers: the host tooltip surface only ever shows once per
+  element key on its own hover tracking, so a second hover on the
+  same commit showed nothing. The tooltip is now driven with its
+  forced `open` prop from plugin state: entering a row sets the open
+  hash (one re-render), and a 0.1s poll clears it only after 0.8s of
+  continuous absence. Flicker cannot close the card, and every enter
+  re-opens it.
 - The now-unused popover registration was removed from the window
   entry. Simulated-host tests pin the tooltip structure, the single
   body fetch under enter/leave flicker, and the absence of a tooltip

@@ -111,6 +111,14 @@ export class GitPanel {
   private ageTimer?: TaskHandle
   private bodies = new Map<string, string>()
   private loadingBodies = new Set<string>()
+  /** Watched absence poll for the forced-open tooltip (see rowHovered). */
+  private previewPoll?: TaskHandle
+  /** Hash whose tooltip is currently forced open, if any. */
+  private openHash?: string
+  /** Pointer currently over the open row (flickers with child crossings). */
+  private hoveredNow = false
+  /** Consecutive 0.1s poll ticks spent not hovered. */
+  private absentTicks = 0
   private disposed = false
   private generation = 0
   private loading = true
@@ -199,6 +207,7 @@ export class GitPanel {
     this.generation++
     this.detail = this.patch = undefined
     this.cancelSearch()
+    if (this.previewPoll !== undefined) task.cancel(this.previewPoll)
     if (this.ageTimer !== undefined) task.cancel(this.ageTimer)
     for (const connection of this.connections) connection.Disconnect()
   }
@@ -293,6 +302,64 @@ export class GitPanel {
     ].map(request => request.catch(error => { detail.error = message(error) }).finally(() => {
       if (this.detail === detail) this.changed.Fire()
     })))
+  }
+
+  /**
+   * Drive the tooltip's forced `open` prop. The host tooltip surface
+   * only ever shows once per element key on its own hover tracking,
+   * so repeat hovers on a commit showed nothing. Instead the plugin
+   * owns open state: entering a row sets `openHash` (one re-render,
+   * tooltip forced open), and a 0.1s poll clears it only after 0.8s
+   * of *continuous* absence. The host's enter/leave flicker therefore
+   * cannot close the card, and every enter re-opens it.
+   */
+  private rowHovered(index: number, entered: boolean) {
+    if (this.disposed) return
+    if (!entered) {
+      this.hoveredNow = false
+      return
+    }
+    if (!this.previewable()) return
+    const hash = this.rows[index]?.commit.hash
+    if (!hash) return
+    this.hoveredNow = true
+    this.absentTicks = 0
+    if (this.openHash !== hash) {
+      this.openHash = hash
+      this.changed.Fire()
+    }
+    if (this.previewPoll === undefined) this.schedulePreviewPoll()
+    void this.loadPreviewBody(hash)
+  }
+
+  /** 0.1s watchdog: clears the forced-open tooltip after sustained absence. */
+  private schedulePreviewPoll() {
+    this.previewPoll = task.delay(0.1, () => {
+      this.previewPoll = undefined
+      if (this.disposed || !this.openHash) return
+      if (!this.previewable()) {
+        this.openHash = undefined
+        this.hoveredNow = false
+        this.changed.Fire()
+        return
+      }
+      if (this.hoveredNow) {
+        this.absentTicks = 0
+      } else {
+        this.absentTicks += 1
+        if (this.absentTicks >= 8) {
+          this.openHash = undefined
+          this.absentTicks = 0
+          this.changed.Fire()
+          return
+        }
+      }
+      this.schedulePreviewPoll()
+    })
+  }
+
+  private previewable() {
+    return this.view() === "history" && !this.detail && !this.patch && !this.loading
   }
 
   /**
@@ -533,7 +600,7 @@ export class GitPanel {
       key: `row:${commit.hash}`, w: "full", h: ROW_HEIGHT, gap: 8, px: 8, align: "center",
       role: "button", label: subject, hover: "surface-hover", press: "surface-press",
       selected: this.selected === index, onPress: () => this.inspect(index),
-      onHover: event => { if (event.entered === true) void this.loadPreviewBody(commit.hash) },
+      onHover: event => this.rowHovered(index, event.entered === true),
     }, [
       this.lane(this.rows[index]!, width),
       ui.col({ grow: 1, shrink: true, gap: 3 }, [
@@ -550,7 +617,10 @@ export class GitPanel {
     // Host-owned hover preview: the tooltip surface beside the row,
     // opening in the main area like the old portal preview did.
     return ui.tooltip(
-      { key: `row:${commit.hash}`, side: "left", align: "start", gap: 8 },
+      {
+        key: `row:${commit.hash}`, side: "left", align: "start", gap: 8,
+        open: this.openHash === commit.hash,
+      },
       [row, commitPreviewNode(data)],
     )
   }
