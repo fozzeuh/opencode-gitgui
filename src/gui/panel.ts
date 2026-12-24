@@ -2,12 +2,12 @@ import ui from "@opencode/ui"
 import type { GitCommit, GitFileChange, GitTag } from "../git/reader"
 import type { GitStatusFile } from "../git/actions"
 import { edgeLines } from "../graph/render"
-import { combineBranchRefs } from "../shared/branches"
+import { combineBranchRefs, type BranchLabel } from "../shared/branches"
 import { planAction, type Action, type Repository } from "./actions"
 import { gitClient, type GitClient, type Result } from "./client"
 import { formatCommitDateLabel } from "./commit-date"
 import { gitHubProfileUrl } from "./github-profile"
-import { branchColorMap } from "./colors"
+import { branchColorMap, fallbackBranchColor } from "./colors"
 import { branchText, graphRows, ROW_HEIGHT } from "./graph"
 import { highlightPatch, type HighlightedLine, type TokenKind } from "./highlight"
 import { issueLabelColors } from "./label-color"
@@ -111,6 +111,8 @@ export class GitPanel {
   private ageTimer?: TaskHandle
   private bodies = new Map<string, string>()
   private loadingBodies = new Set<string>()
+  private containingCache = new Map<string, BranchLabel[]>()
+  private loadingContaining = new Set<string>()
   /** Watched absence poll for the forced-open tooltip (see rowHovered). */
   private previewPoll?: TaskHandle
   /** Hash whose tooltip is currently forced open, if any. */
@@ -330,6 +332,7 @@ export class GitPanel {
     }
     if (this.previewPoll === undefined) this.schedulePreviewPoll()
     void this.loadPreviewBody(hash)
+    void this.loadContainingBranches(hash)
   }
 
   /** 0.1s watchdog: clears the forced-open tooltip after sustained absence. */
@@ -387,16 +390,56 @@ export class GitPanel {
     }
   }
 
+  /** Local exact datetime like the old preview: `12/24/2026, 2:48:16 PM`. */
+  private exactDateTime(timestamp: number): string {
+    const value = new Date(timestamp * 1000)
+    const pad = (part: number) => String(part).padStart(2, "0")
+    const hours = value.getHours()
+    const hour12 = hours % 12 === 0 ? 12 : hours % 12
+    const meridiem = hours < 12 ? "AM" : "PM"
+    return `${value.getMonth() + 1}/${value.getDate()}/${value.getFullYear()}, ` +
+      `${hour12}:${pad(value.getMinutes())}:${pad(value.getSeconds())} ${meridiem}`
+  }
+
+  /** Fetch branches containing a commit for the preview, once per hash. */
+  private async loadContainingBranches(hash: string) {
+    if (this.containingCache.has(hash) || this.loadingContaining.has(hash)) return
+    this.loadingContaining.add(hash)
+    try {
+      const { branches } = await this.git("branchesContaining", { hash })
+      if (this.containingCache.size >= PREVIEW_BODY_CACHE) {
+        const oldest = this.containingCache.keys().next()
+        if (!oldest.done) this.containingCache.delete(oldest.value)
+      }
+      this.containingCache.set(hash, combineBranchRefs(branches))
+      if (!this.disposed) this.changed.Fire()
+    } catch {
+      // Leave uncached so the next hover retries.
+    } finally {
+      this.loadingContaining.delete(hash)
+    }
+  }
+
   private previewData(index: number): PreviewData | undefined {
     const row = this.rows[index]
     if (!row) return undefined
     const { commit } = row
+    const logical = this.repo ? combineBranchRefs(this.repo.branches) : []
+    const colors = branchColorMap(logical.map((branch) => branch.name))
+    const toPreview = (branch: BranchLabel) => ({
+      name: branch.name,
+      remotes: [...branch.remotes],
+      color: colors.get(branch.name) ?? fallbackBranchColor(branch.name),
+      current: branch.current,
+    })
+    const containing = this.containingCache.get(commit.hash)
     return {
       hash: commit.hash,
       subject: commit.subject || "(no subject)",
-      byline: `${commit.author} \u00b7 ${formatCommitDateLabel(commit.timestamp)}`,
-      date: date(commit),
-      refs: row.refs,
+      byline: `${commit.author} · ${formatCommitDateLabel(commit.timestamp)} · ${this.exactDateTime(commit.timestamp)}`,
+      parents: commit.parents.map((parent) => parent.slice(0, 7)),
+      tips: logical.filter((branch) => branch.hash === commit.hash).map(toPreview),
+      containing: containing?.map(toPreview),
       body: this.bodies.get(commit.hash) ?? "",
     }
   }

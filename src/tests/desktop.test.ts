@@ -354,6 +354,22 @@ describe("Desktop plugin", () => {
   it("previews a commit on hover with its body", async () => {
     const host = desktop()
     host.responses.commitBody = { body: "Full **message** here" }
+    host.responses.history = {
+      root: "/repo",
+      commits: [{ ...commit, parents: ["b".repeat(40)] }],
+    }
+    host.responses.branches = {
+      branches: [
+        { name: "main", hash: commit.hash, remote: false, current: true },
+        { name: "origin/main", hash: commit.hash, remote: true, current: false },
+      ],
+    }
+    host.responses.branchesContaining = {
+      branches: [
+        { name: "feature", hash: "c".repeat(40), remote: false, current: false },
+        { name: "origin/feature", hash: "c".repeat(40), remote: true, current: false },
+      ],
+    }
     await host.render()
     host.hover(commit.subject, true)
     await host.settle()
@@ -366,7 +382,16 @@ describe("Desktop plugin", () => {
     expect(host.texts).toContain("Full **message** here")
     expect(host.texts).toContain(commit.subject)
     expect(host.texts).toContain(commit.hash)
+    expect(host.texts).toContain("Parents: bbbbbbb")
+    // Tip pills (main at this commit, with its remote) and the containing
+    // branches section, as in the pre-native preview card.
+    expect(host.texts).toContain("main")
+    expect(host.texts).toContain("origin/main")
+    expect(host.texts).toContain("Current branches containing this commit")
+    expect(host.texts).toContain("feature")
+    expect(host.texts).toContain("origin/feature")
     expect(host.rpc.mock.calls.filter(([, method]) => method === "commitBody")).toHaveLength(1)
+    expect(host.rpc.mock.calls.filter(([, method]) => method === "branchesContaining")).toHaveLength(1)
   })
 
   it("previews despite enter/leave flicker on the row", async () => {

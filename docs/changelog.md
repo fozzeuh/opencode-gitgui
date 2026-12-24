@@ -887,6 +887,14 @@ cancelled or grace-killed the pending open before it could fire).
   known synchronously.
 - The row's old per-text `help` tooltips were removed — nested
   tooltips shadowed the preview surface.
+- The card now matches the pre-native preview layout: full subject,
+  author with relative age and exact datetime, full hash, short parent
+  hashes, this commit's branch tips as colored pills, a "Current
+  branches containing this commit" section with pills (fetched per
+  hover, cached), and a Description heading over the body. Copy
+  buttons are intentionally omitted — a hover surface dismisses on
+  leave, so they could not be used reliably; copying remains in the
+  detail view.
 - Repeat hovers: the host tooltip surface only ever shows once per
   element key on its own hover tracking, so a second hover on the
   same commit showed nothing. The tooltip is now driven with its
