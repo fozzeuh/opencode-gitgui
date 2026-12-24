@@ -31,7 +31,12 @@ function desktop(store = new Map<string, unknown>()) {
     push: { ok: true }, reset: { ok: true },
     issues: { repo: { owner: "o", repo: "r" }, issues: [], counts: { open: 0, closed: 0 } },
   }
+  const failures = { remaining: 0 }
   const rpc = vi.fn(async (_id: string, method: string, input?: Record<string, unknown>) => {
+    if (failures.remaining > 0) {
+      failures.remaining -= 1
+      throw new Error("RPC is unavailable: git-graph")
+    }
     if (!(method in responses)) throw new Error(`Unexpected call to ${method}`)
     // The host wraps this input in the server's Rpc.Input ({ input: ... })
     // envelope; a pre-wrapped body would double-wrap and fail validation.
@@ -67,12 +72,26 @@ function desktop(store = new Map<string, unknown>()) {
   const controls = new Map<string, () => Promise<void>>()
   const hovers = new Map<string, (event: { entered?: boolean }) => void>()
   const selectChanges = new Map<string, (event: { value: string }) => void>()
+  const texts: string[] = []
+  const tooltips = new Map<string, { props: Record<string, unknown>; children: unknown }>()
   const ui = new Proxy({}, {
     get: (_, key) => (props: {
       text?: string; label?: string; key?: string; onPress?: () => Promise<void>;
       onHover?: (event: { entered?: boolean }) => void; onChange?: (event: { value: string }) => void;
       renderRow?: (i: number) => void; count?: number; value?: string; options?: Array<{ value: string; label: string }>
-    } = {}) => {
+      source?: string
+    } = {}, ...rest: unknown[]) => {
+      if (key === "tooltip") {
+        tooltips.set(props.key ?? "", { props: props as Record<string, unknown>, children: rest[0] })
+      }
+      if (typeof props === "string") texts.push(props)
+      else if (Array.isArray(props)) {
+        for (const segment of props as Array<string | { text?: string }>) {
+          if (typeof segment === "string") texts.push(segment)
+          else if (segment?.text) texts.push(segment.text)
+        }
+      } else if (props.text) texts.push(props.text)
+      if (props.source) texts.push(props.source)
       if (props.onPress) controls.set(props.text ?? props.label!, props.onPress)
       if (props.onHover && props.label) hovers.set(props.label, props.onHover)
       if (props.onChange && props.key) selectChanges.set(props.key, props.onChange)
@@ -113,6 +132,7 @@ function desktop(store = new Map<string, unknown>()) {
   const view = { Memo: (_key: string, _version: string, fn: () => unknown) => fn() }
   async function render() {
     controls.clear()
+    tooltips.clear()
     panel.render(view, props)
     await Promise.all(tasks)
     panel.render(view, props)
@@ -139,7 +159,7 @@ function desktop(store = new Map<string, unknown>()) {
   }
   const settle = () => new Promise(resolve => setTimeout(resolve, 0))
   return {
-    render, press, controls, command, panel, open, rpc, confirm, props, responses,
+    render, press, controls, command, panel, open, rpc, confirm, props, responses, texts, failures, tooltips,
     copyText, openExternal, browserAvailable, browserOpen, store,
     popoverOpen, popoverClose, addPopover, hover, flushDelays, settle, selectChange,
   }
@@ -157,6 +177,48 @@ describe("Desktop plugin", () => {
     expect(host.command.bind).toBe("mod+shift+g")
     host.command.run()
     expect(host.open).toHaveBeenCalledWith(PANEL_ID)
+  })
+
+  it("lists the repository branches in the history header", async () => {
+    const host = desktop()
+    const feature = (index: number) => ({
+      name: `feature-${index}`, hash: String(index).padStart(40, "0"), remote: false, current: false,
+    })
+    host.responses.branches = {
+      branches: [
+        { name: "main", hash: commit.hash, remote: false, current: true },
+        { name: "origin/main", hash: commit.hash, remote: true, current: false },
+        ...Array.from({ length: 9 }, (_, index) => feature(index + 1)),
+      ],
+    }
+    await host.render()
+    // Header carries the logical branch count; local and remote refs for
+    // main collapse into one entry, leaving nine features: six pills in
+    // two columns plus a "+4" overflow keeps the header compact.
+    expect(host.texts).toContain("main · 10 branches")
+    expect(host.texts).toContain("main")
+    expect(host.texts.some((text) => text.includes("origin/main"))).toBe(true)
+    expect(host.texts).toContain("feature-5")
+    expect(host.texts).toContain("+4")
+    expect(host.texts).not.toContain("feature-6")
+  })
+
+  it("retries transient RPC failures instead of surfacing them on workspace switch", async () => {
+    const host = desktop()
+    // The first calls land while the new location's server is still
+    // registering the plugin; reads must retry until it answers.
+    host.failures.remaining = 3
+    // Render without awaiting: its refresh task parks on the retry timer,
+    // so fire the timers from the test until the calls go through.
+    const rendering = host.render()
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      host.flushDelays()
+      await host.settle()
+    }
+    await rendering
+    await host.render()
+    expect(host.texts).not.toContain("RPC is unavailable: git-graph")
+    expect(host.controls.has(commit.subject)).toBe(true)
   })
 
   it("loads once per panel, scopes requests and opens the selected commit's patch", async () => {
@@ -249,6 +311,8 @@ describe("Desktop plugin", () => {
       { directory: "/repo", state: "open", sort: "created" }, expect.anything())
     await host.render()
     expect(host.controls.has("Closed 0")).toBe(true)
+    await host.press("Refresh")
+    expect(host.rpc.mock.calls.filter(([, method]) => method === "issues")).toHaveLength(2)
     await host.press("#1 Bug")
     expect(host.browserOpen).toHaveBeenCalledWith(
       { url: "https://github.com/o/r/issues/1", sessionId: "session" })
@@ -287,41 +351,98 @@ describe("Desktop plugin", () => {
     expect(second.controls.has("Closed 0")).toBe(true)
   })
 
-  it("registers the commit preview popover", () => {
+  it("previews a commit on hover with its body", async () => {
     const host = desktop()
-    expect(host.addPopover).toHaveBeenCalledWith(expect.objectContaining({
-      id: "commit-preview", title: "Commit preview", width: 440,
-    }))
+    host.responses.commitBody = { body: "Full **message** here" }
+    host.responses.history = {
+      root: "/repo",
+      commits: [{ ...commit, parents: ["b".repeat(40)] }],
+    }
+    host.responses.branches = {
+      branches: [
+        { name: "main", hash: commit.hash, remote: false, current: true },
+        { name: "origin/main", hash: commit.hash, remote: true, current: false },
+      ],
+    }
+    host.responses.branchesContaining = {
+      branches: [
+        { name: "feature", hash: "c".repeat(40), remote: false, current: false },
+        { name: "origin/feature", hash: "c".repeat(40), remote: true, current: false },
+      ],
+    }
+    await host.render()
+    host.hover(commit.subject, true)
+    await host.settle()
+    await host.render()
+    // The row carries a host-owned tooltip whose surface is the preview
+    // card; the body is fetched on hover and rendered as Markdown.
+    const tooltip = host.tooltips.get(`row:${commit.hash}`)
+    expect(tooltip?.props).toMatchObject({ side: "left", align: "start", open: true })
+    expect(tooltip?.children).toBeTruthy()
+    expect(host.texts).toContain("Full **message** here")
+    expect(host.texts).toContain(commit.subject)
+    expect(host.texts).toContain(commit.hash)
+    expect(host.texts).toContain("Parents: bbbbbbb")
+    // Tip pills (main at this commit, with its remote) and the containing
+    // branches section, as in the pre-native preview card.
+    expect(host.texts).toContain("main")
+    expect(host.texts).toContain("origin/main")
+    expect(host.texts).toContain("Current branches containing this commit")
+    expect(host.texts).toContain("feature")
+    expect(host.texts).toContain("origin/feature")
+    expect(host.rpc.mock.calls.filter(([, method]) => method === "commitBody")).toHaveLength(1)
+    expect(host.rpc.mock.calls.filter(([, method]) => method === "branchesContaining")).toHaveLength(1)
   })
 
-  it("previews a commit on hover with its body and closes it on leave", async () => {
+  it("previews despite enter/leave flicker on the row", async () => {
+    const host = desktop()
+    host.responses.commitBody = { body: "Full **message** here" }
+    await host.render()
+    // The real host can flicker entered true/false while the pointer
+    // rests on a row; the host-owned tooltip makes that harmless and
+    // the body fetch stays de-duplicated.
+    host.hover(commit.subject, true)
+    host.hover(commit.subject, false)
+    host.hover(commit.subject, true)
+    host.hover(commit.subject, false)
+    host.hover(commit.subject, true)
+    await host.settle()
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: true })
+    expect(host.rpc.mock.calls.filter(([, method]) => method === "commitBody")).toHaveLength(1)
+  })
+
+  it("closes after sustained absence and reopens on a second hover", async () => {
     const host = desktop()
     host.responses.commitBody = { body: "Full **message** here" }
     await host.render()
     host.hover(commit.subject, true)
-    host.flushDelays()
     await host.settle()
-    expect(host.popoverOpen).toHaveBeenCalledWith(expect.objectContaining({
-      id: "commit-preview", anchorKey: `row:${commit.hash}`,
-      side: "left", align: "start",
-    }))
-    const data = host.popoverOpen.mock.calls[0]![0].data
-    expect(data.body).toBe("Full **message** here")
-    expect(data.subject).toBe(commit.subject)
-    expect(data.hash).toBe(commit.hash)
-    expect(data.byline).toContain(commit.author)
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: true })
+    // Brief flicker leaves do not close it...
     host.hover(commit.subject, false)
-    host.flushDelays()
-    expect(host.popoverClose).toHaveBeenCalled()
+    host.hover(commit.subject, true)
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: true })
+    // ...but 0.8s of continuous absence does.
+    host.hover(commit.subject, false)
+    for (let tick = 0; tick < 8; tick += 1) host.flushDelays()
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: false })
+    // And the next hover opens it again.
+    host.hover(commit.subject, true)
+    await host.settle()
+    await host.render()
+    expect(host.tooltips.get(`row:${commit.hash}`)?.props).toMatchObject({ open: true })
   })
 
   it("does not preview while the commit detail is open", async () => {
     const host = desktop()
     await host.render()
     await host.press(commit.subject)
-    host.hover(commit.subject, true)
-    host.flushDelays()
-    await host.settle()
-    expect(host.popoverOpen).not.toHaveBeenCalled()
+    // The detail view replaces the history list, so no row (and hence
+    // no hover tooltip) is rendered there.
+    expect(host.tooltips.size).toBe(0)
   })
 })

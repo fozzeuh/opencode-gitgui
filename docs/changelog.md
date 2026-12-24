@@ -803,6 +803,110 @@ copied descriptions and file lists, and explains when restoring the Issues
 view sends a repository name to GitHub. Issue search covers only the first
 API page (100 entries including pull requests).
 
+## Restore branches list in the panel header — 2026-12-23
+
+A report that "branches are not displayed" turned out to be about the
+branches list from the pre-native panel (lost in the 0.2.0 rewrite), not
+about branch tips in the commit graph. Two experimental commits that
+merged starved branch tips into the first history page were reverted
+before release because they disturbed the chronological commit order.
+
+- The header branch label now carries the logical branch count again
+  (`testing · 13 branches`), collapsing each local branch with its
+  remote counterpart at the same tip.
+- Below the status line, the panel lists the first eight logical
+  branches as pills with their branch colors — a colored dot, the local
+  name, and any matching remote refs — with the checked-out branch
+  outlined in its color. Remaining branches collapse into a `+N`
+  overflow, exactly as the pre-native `BranchPill` list behaved.
+- Colors come from the existing stable per-branch color map, so pills
+  match the graph lane colors. No RPC or Git behavior changed.
+- A simulated-host test feeds ten logical branches through the panel
+  and pins the header count, the visible pills, and the `+2` overflow.
+
+## Retry transient RPC failures on workspace switch — 2026-12-23
+
+Switching workspaces boots a new server/location, and the panel's first
+calls could land before the plugin registered on it (`RPC is
+unavailable: git-graph`) or while the bridge connection was being
+rebuilt (`connection dropped: Peer disconnected`). The panel surfaced
+those as errors, and the first manual refresh hit the same race; only
+the second refresh worked.
+
+- Read-only RPC calls (`history`, `branches`, `tags`, `status`,
+  `remotes`, `branchesContaining`, commit readers, `issues`) now retry
+  transient unavailable/disconnected failures with backoff
+  (0.3s doubling to 4.8s) in the GUI client, so the first load after a
+  workspace switch simply waits for the server instead of erroring.
+- Write actions are never retried automatically: a dropped connection
+  cannot prove the action did not run, and every write already goes
+  through an explicit confirmation in the panel.
+- Genuine errors (invalid input, Git failures) are unchanged and still
+  surface immediately. A simulated-host test fails the first calls with
+  "RPC is unavailable" and verifies the panel recovers on its own.
+
+## Compact panel header and issues pill — 2026-12-23
+
+With many branches and many uncommitted files, the restored branches
+list and the working-tree file list consumed most of the panel,
+leaving little room for the commit graph itself.
+
+- Branch pills are now laid out in a two-column grid at half panel
+  width with truncating local and remote names, and at most six are
+  shown (three rows) before the `+N` overflow. Previously each
+  long-named branch took a full-width row. Each pill's label is a
+  single truncating rich text so the local name cannot be squeezed
+  out by the remote name next to it.
+- The working-tree file list is a bounded scrollable list (150pt,
+  virtualized) containing every changed file up to the server cap, so
+  all files can be reached by scrolling without the section growing
+  to crowd the commit graph out of the panel. The status line still
+  carries the exact staged/unstaged/untracked counts.
+- The issues view gains a Refresh button next to Sort, re-fetching
+  the current state/sort on demand like the pre-native panel.
+- The issues Open/Closed toggle is a single segmented pill again, as
+  in the pre-native issues view: one bordered rounded container, the
+  active segment filled with a green (open) or purple (closed) status
+  dot. Counts stay in the segment labels.
+
+## Rewrite hover preview on the host tooltip — 2026-12-23
+
+The commit hover preview never appeared in Desktop. Diagnosis on a
+live Desktop session showed the hover handler fires, but the host
+flickers `entered` true/false repeatedly while the pointer rests on a
+row, which starved every timer-based open/close scheme (each leave
+cancelled or grace-killed the pending open before it could fire).
+
+- The preview is now a host-owned `ui.tooltip` wrapping each history
+  row: the host owns hover intent, placement and dismissal, so flicker
+  is handled by the host instead of by plugin timers. All preview
+  timer/session state is deleted.
+- Hovering a row fetches the commit body once (cached, de-duplicated
+  while in flight) and re-renders, so the tooltip surface fills with
+  the description; subject, author, date, hash and refs were already
+  known synchronously.
+- The row's old per-text `help` tooltips were removed — nested
+  tooltips shadowed the preview surface.
+- The card now matches the pre-native preview layout: full subject,
+  author with relative age and exact datetime, full hash, short parent
+  hashes, this commit's branch tips as colored pills, a "Current
+  branches containing this commit" section with pills (fetched per
+  hover, cached), and a Description heading over the body. Copy
+  buttons are intentionally omitted — a hover surface dismisses on
+  leave, so they could not be used reliably; copying remains in the
+  detail view.
+- Repeat hovers: the host tooltip surface only ever shows once per
+  element key on its own hover tracking, so a second hover on the
+  same commit showed nothing. The tooltip is now driven with its
+  forced `open` prop from plugin state: entering a row sets the open
+  hash (one re-render), and a 0.1s poll clears it only after 0.8s of
+  continuous absence. Flicker cannot close the card, and every enter
+  re-opens it.
+- The now-unused popover registration was removed from the window
+  entry. Simulated-host tests pin the tooltip structure, the single
+  body fetch under enter/leave flicker, and the absence of a tooltip
+  in the detail view.
+
 ## Current status against the original brief
 
 | Original feature | Status |
